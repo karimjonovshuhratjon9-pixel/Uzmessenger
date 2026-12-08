@@ -1,0 +1,6 @@
+{
+  "name": "UzMessenger",
+  "description": "UzMessenger — Zamonaviy, xavfsiz va tezkor ko'p platformali muloqot ekotizimi (Web, Desktop, Mobil).",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
