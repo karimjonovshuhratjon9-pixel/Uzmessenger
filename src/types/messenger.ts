@@ -1,5 +1,7 @@
 export type ThemeMode = 'dark' | 'light';
 export type LangCode = 'uz' | 'en' | 'ru';
+export type SystemRole = 'user' | 'support' | 'moderator' | 'admin' | 'super_admin';
+export type NeonAccent = 'indigo' | 'cyan' | 'violet' | 'emerald';
 
 export type NavSection =
   | 'chats'
@@ -7,8 +9,44 @@ export type NavSection =
   | 'calls'
   | 'notes'
   | 'privacy'
-  | 'settings'
-  | 'admin';
+  | 'settings';
+
+export type UzbekistanRegionId =
+  | 'standard'
+  | 'andijon'
+  | 'buxoro'
+  | 'fargona'
+  | 'jizzax'
+  | 'namangan'
+  | 'navoiy'
+  | 'qashqadaryo'
+  | 'samarqand'
+  | 'sirdaryo'
+  | 'surxondaryo'
+  | 'toshkent_vil'
+  | 'xorazm'
+  | 'qoraqalpogiston'
+  | 'toshkent_shahar';
+
+export interface AppearancePrefs {
+  themePreference?: 'system' | 'dark' | 'light';
+  accent?: NeonAccent;
+  fontSize?: 'sm' | 'md' | 'lg';
+  density?: 'compact' | 'comfortable';
+  chatBg?: 'grid' | 'aurora' | 'minimal';
+  region?: UzbekistanRegionId;
+  reducedMotion?: boolean;
+}
+
+export interface NotificationPrefs {
+  directSound: boolean;
+  groupSound: boolean;
+  channelSound: boolean;
+  previewText: boolean;
+  dndEnabled: boolean;
+  dndStart: string;
+  dndEnd: string;
+}
 
 export interface UserProfile {
   id: number;
@@ -22,12 +60,29 @@ export interface UserProfile {
   statusText: string | null;
   isOnline: boolean;
   lastSeenAt: string;
-  role: 'user' | 'moderator' | 'admin';
+  role: SystemRole;
   privacyLastSeen: 'everyone' | 'contacts' | 'nobody';
   privacyProfilePhoto: 'everyone' | 'contacts' | 'nobody';
   privacyCalls: 'everyone' | 'contacts' | 'nobody';
+  privacyPhone: 'everyone' | 'contacts' | 'nobody';
+  privacyOnline: 'everyone' | 'contacts' | 'nobody';
+  privacyGroupInvite: 'everyone' | 'contacts' | 'nobody';
+  twoFactorEnabled: boolean;
+  loginAlertsEnabled: boolean;
+  notificationsJson: string | null;
+  appearanceJson: string | null;
+  storageQuotaMb: number;
+  storageUsedBytes: number;
   preferredLang: LangCode;
   theme: ThemeMode;
+}
+
+export interface ChatFolder {
+  id: number;
+  userId: number;
+  name: string;
+  includeTypes: string;
+  createdAt: string;
 }
 
 export interface ChatPeer {
@@ -49,10 +104,16 @@ export interface ChatSummary {
   isPublic: boolean;
   inviteSlug: string | null;
   ownerId: number | null;
+  slowModeSec: number;
+  isEncrypted: boolean;
+  discussionChatId: number | null;
+  permissionsJson: string | null;
   memberRole: string;
   unreadCount: number;
   isPinned: boolean;
   isMuted: boolean;
+  isArchived: boolean;
+  folderId: number | null;
   draftText: string;
   memberCount: number;
   peer: ChatPeer | null;
@@ -62,6 +123,7 @@ export interface ChatSummary {
     body: string;
     mediaName: string | null;
     isDeleted: boolean;
+    isEncryptedPayload?: boolean;
     createdAt: string;
     senderName: string | null;
   } | null;
@@ -81,16 +143,24 @@ export interface MessageItem {
   clientMutationId: string | null;
   replyToId: number | null;
   forwardedFromChatId: number | null;
-  kind: 'text' | 'image' | 'video' | 'audio' | 'voice' | 'document' | 'system';
+  topic: string | null;
+  kind: 'text' | 'image' | 'video' | 'audio' | 'voice' | 'document' | 'contact' | 'system';
   body: string;
   mediaUrl: string | null;
   mediaMime: string | null;
   mediaName: string | null;
   mediaSize: number | null;
   mediaDurationSec: number | null;
+  linkPreviewJson: string | null;
   isPinned: boolean;
   isEdited: boolean;
   isDeleted: boolean;
+  isSilent: boolean;
+  isEncryptedPayload: boolean;
+  scheduledAt: string | null;
+  isScheduledPending: boolean;
+  viewsCount: number;
+  commentsCount?: number;
   createdAt: string;
   updatedAt: string;
   senderName: string | null;
@@ -103,6 +173,16 @@ export interface MessageItem {
     body: string;
     kind: string;
   } | null;
+}
+
+export interface ChannelCommentItem {
+  id: number;
+  messageId: number;
+  userId: number;
+  body: string;
+  createdAt: string;
+  displayName: string;
+  avatarUrl: string | null;
 }
 
 export interface ContactItem {
@@ -152,51 +232,14 @@ export interface DeviceItem {
   createdAt: string;
 }
 
-export interface AdminOverview {
-  metrics: {
-    totalUsers: number;
-    totalChats: number;
-    totalMessages: number;
-    openReports: number;
-    outboxEvents: number;
-    activeWebSockets: number;
-    onlineUsers: number;
-    dbLatencyMs: number;
-    memoryMb: number;
-    uptimeSec: number;
-  };
-  users: Array<{
-    id: number;
-    displayName: string;
-    email: string;
-    username: string | null;
-    role: string;
-    isOnline: boolean;
-    isSuspended: boolean;
-    createdAt: string;
-  }>;
-  reports: Array<{
-    id: number;
-    reporterId: number | null;
-    targetUserId: number | null;
-    targetChatId: number | null;
-    targetMessageId: number | null;
-    reason: string;
-    status: string;
-    createdAt: string;
-  }>;
-  auditLogs: Array<{
-    id: number;
-    actorId: number | null;
-    action: string;
-    targetType: string;
-    targetId: string | null;
-    details: string | null;
-    createdAt: string;
-  }>;
-  settings: Array<{
-    key: string;
-    value: string;
-    description: string | null;
-  }>;
+export interface SupportTicketItem {
+  id: number;
+  userId: number;
+  subject: string;
+  message: string;
+  status: 'open' | 'answered' | 'closed';
+  adminReply: string | null;
+  createdAt: string;
+  updatedAt: string;
+  userName?: string;
 }

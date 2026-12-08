@@ -4,9 +4,12 @@ import {
   MicOff,
   Phone,
   PhoneOff,
+  RefreshCw,
+  Signal,
   Video,
   VideoOff,
 } from 'lucide-react';
+import { apiFetch } from '../lib/api.ts';
 import { Avatar } from './Avatar.tsx';
 
 export interface ActiveCallState {
@@ -35,6 +38,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [micEnabled, setMicEnabled] = useState(true);
   const [camEnabled, setCamEnabled] = useState(call.callType === 'video');
   const [seconds, setSeconds] = useState(0);
+  const [quality, setQuality] = useState<'good' | 'fair' | 'poor'>('good');
+  const [connState, setConnState] = useState<string>('ulanmoqda');
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [activeCamIndex, setActiveCamIndex] = useState(0);
+
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -42,8 +50,18 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
   useEffect(() => {
     let active = true;
+    let statsTimer: number | null = null;
+
     const setupMedia = async () => {
       try {
+        const rtcCfg = await apiFetch<{ iceServers: RTCIceServer[] }>('/api/rtc/config').catch(
+          () => ({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }),
+        );
+
+        const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const cams = devices.filter((d) => d.kind === 'videoinput');
+        if (active) setVideoDevices(cams);
+
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: true,
           video: call.callType === 'video',
@@ -57,9 +75,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           localVideoRef.current.srcObject = stream;
         }
 
-        const pc = new RTCPeerConnection({
-          iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-        });
+        const pc = new RTCPeerConnection({ iceServers: rtcCfg.iceServers });
         pcRef.current = pc;
 
         stream.getTracks().forEach((track) => pc.addTrack(track, stream));
@@ -67,6 +83,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         pc.ontrack = (ev) => {
           if (remoteVideoRef.current && ev.streams[0]) {
             remoteVideoRef.current.srcObject = ev.streams[0];
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          setConnState(pc.connectionState);
+          if (pc.connectionState === 'failed') {
+            pc.restartIce?.();
           }
         };
 
@@ -84,6 +107,21 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             );
           }
         };
+
+        statsTimer = window.setInterval(async () => {
+          if (!pcRef.current) return;
+          try {
+            const stats = await pcRef.current.getStats();
+            stats.forEach((report) => {
+              if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+                const rtt = Number(report.currentRoundTripTime || 0) * 1000;
+                if (rtt > 300) setQuality('poor');
+                else if (rtt > 140) setQuality('fair');
+                else setQuality('good');
+              }
+            });
+          } catch {}
+        }, 3000);
 
         if (call.direction === 'outgoing' && ws && ws.readyState === WebSocket.OPEN) {
           const offer = await pc.createOffer();
@@ -110,6 +148,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
     return () => {
       active = false;
+      if (statsTimer) window.clearInterval(statsTimer);
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
       pcRef.current?.close();
     };
@@ -172,6 +211,31 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     setCamEnabled(next);
   };
 
+  const switchCamera = async () => {
+    if (videoDevices.length < 2) return;
+    const nextIdx = (activeCamIndex + 1) % videoDevices.length;
+    setActiveCamIndex(nextIdx);
+    const dev = videoDevices[nextIdx];
+    try {
+      const nextStream = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: dev.deviceId } },
+      });
+      const newTrack = nextStream.getVideoTracks()[0];
+      const sender = pcRef.current
+        ?.getSenders()
+        .find((s) => s.track && s.track.kind === 'video');
+      if (sender && newTrack) {
+        await sender.replaceTrack(newTrack);
+      }
+      localStreamRef.current?.getVideoTracks().forEach((t) => t.stop());
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = nextStream;
+      }
+    } catch (err) {
+      console.warn('Camera switch failed:', err);
+    }
+  };
+
   const formatDuration = (sec: number) => {
     const m = Math.floor(sec / 60)
       .toString()
@@ -181,24 +245,39 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#070714]/90 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-3xl bg-[#12122d] border border-white/10 shadow-2xl overflow-hidden text-white p-6 space-y-6">
-        <div className="flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-[#20263A]/55 dark:bg-[#070714]/90 backdrop-blur-md flex items-center justify-center p-4">
+      <div className="w-full max-w-lg rounded-3xl uz-glass text-[#20263A] dark:text-white p-6 space-y-6">
+        <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Avatar src={call.peerAvatar} name={call.peerName} size="lg" isOnline />
             <div>
               <h3 className="font-display font-bold text-lg">{call.peerName}</h3>
-              <p className="text-xs text-indigo-300 font-mono-num">
+              <p className="text-xs text-[#5578FF] dark:text-indigo-300 font-mono-num">
                 {call.status === 'ringing' && call.direction === 'incoming'
                   ? 'Kiruvchi qoʻngʻiroq...'
-                  : `${call.callType === 'video' ? 'Video' : 'Audio'} · ${formatDuration(seconds)}`}
+                  : `${call.callType === 'video' ? 'Video' : 'Audio'} · ${formatDuration(seconds)} · ${connState}`}
               </p>
             </div>
+          </div>
+
+          <div
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+              quality === 'good'
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : quality === 'fair'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            <Signal className="w-3.5 h-3.5" />
+            <span>
+              {quality === 'good' ? 'Yaxshi' : quality === 'fair' ? 'Oʻrtacha' : 'Zaif'}
+            </span>
           </div>
         </div>
 
         {call.callType === 'video' && (
-          <div className="relative h-64 rounded-2xl bg-[#09091a] overflow-hidden border border-white/10 flex items-center justify-center">
+          <div className="relative h-64 rounded-2xl bg-[#ECEFF7] dark:bg-[#09091a] overflow-hidden border border-[#DCE2EF] dark:border-white/10 flex items-center justify-center">
             <video
               ref={remoteVideoRef}
               autoPlay
@@ -210,12 +289,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               autoPlay
               muted
               playsInline
-              className="absolute bottom-3 right-3 w-28 h-20 rounded-xl object-cover border border-white/20 bg-black"
+              className="absolute bottom-3 right-3 w-28 h-20 rounded-xl object-cover border border-white/60 dark:border-white/20 bg-black shadow-lg"
             />
           </div>
         )}
 
-        <div className="flex items-center justify-center gap-4 pt-2">
+        <div className="flex items-center justify-center gap-3 pt-2">
           {call.direction === 'incoming' && call.status === 'ringing' ? (
             <>
               <button
@@ -238,26 +317,42 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               <button
                 type="button"
                 onClick={toggleMic}
-                className={`p-3.5 rounded-full cursor-pointer ${
-                  micEnabled ? 'bg-white/10 hover:bg-white/20' : 'bg-rose-500/80'
+                className={`p-3.5 rounded-full cursor-pointer transition-colors ${
+                  micEnabled
+                    ? 'bg-[#E9EDF6] dark:bg-white/10 hover:bg-[#E4E9F5] dark:hover:bg-white/20 text-[#20263A] dark:text-white'
+                    : 'bg-rose-500 text-white'
                 }`}
               >
                 {micEnabled ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
               </button>
               {call.callType === 'video' && (
-                <button
-                  type="button"
-                  onClick={toggleCam}
-                  className={`p-3.5 rounded-full cursor-pointer ${
-                    camEnabled ? 'bg-white/10 hover:bg-white/20' : 'bg-rose-500/80'
-                  }`}
-                >
-                  {camEnabled ? (
-                    <Video className="w-5 h-5" />
-                  ) : (
-                    <VideoOff className="w-5 h-5" />
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleCam}
+                    className={`p-3.5 rounded-full cursor-pointer transition-colors ${
+                      camEnabled
+                        ? 'bg-[#E9EDF6] dark:bg-white/10 hover:bg-[#E4E9F5] dark:hover:bg-white/20 text-[#20263A] dark:text-white'
+                        : 'bg-rose-500 text-white'
+                    }`}
+                  >
+                    {camEnabled ? (
+                      <Video className="w-5 h-5" />
+                    ) : (
+                      <VideoOff className="w-5 h-5" />
+                    )}
+                  </button>
+                  {videoDevices.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={switchCamera}
+                      title="Kamerani almashtirish"
+                      className="p-3.5 rounded-full bg-[#E9EDF6] dark:bg-white/10 hover:bg-[#E4E9F5] dark:hover:bg-white/20 text-[#20263A] dark:text-white cursor-pointer"
+                    >
+                      <RefreshCw className="w-5 h-5" />
+                    </button>
                   )}
-                </button>
+                </>
               )}
               <button
                 type="button"

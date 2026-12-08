@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Code2, Megaphone, Users } from 'lucide-react';
 
 interface AvatarProps {
@@ -7,6 +7,8 @@ interface AvatarProps {
   size?: 'sm' | 'md' | 'lg' | 'xl';
   isOnline?: boolean;
   type?: 'direct' | 'group' | 'channel';
+  onClick?: (e: React.MouseEvent) => void;
+  className?: string;
 }
 
 const SIZE_CLASSES = {
@@ -22,8 +24,14 @@ export const Avatar: React.FC<AvatarProps> = ({
   size = 'md',
   isOnline,
   type = 'direct',
+  onClick,
+  className = '',
 }) => {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
 
   const initials = (name || 'U')
     .split(' ')
@@ -32,24 +40,24 @@ export const Avatar: React.FC<AvatarProps> = ({
     .map((p) => p[0]?.toUpperCase())
     .join('');
 
-  return (
-    <div className="relative inline-flex shrink-0">
+  const content = (
+    <div className={`relative inline-flex shrink-0 ${className}`}>
       {src && !imgError ? (
         <img
           src={src}
           alt={name}
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
-          className={`${SIZE_CLASSES[size]} rounded-full object-cover ring-1 ring-slate-200 dark:ring-white/10`}
+          className={`${SIZE_CLASSES[size]} rounded-full object-cover ring-1 ring-[#DCE2EF] dark:ring-white/10`}
         />
       ) : (
         <div
           className={`${SIZE_CLASSES[size]} rounded-full flex items-center justify-center font-display font-semibold text-white shadow-sm ${
             type === 'channel'
-              ? 'bg-gradient-to-br from-indigo-600 to-violet-700'
+              ? 'bg-gradient-to-br from-[#5578FF] to-[#9B79F7]'
               : type === 'group'
-                ? 'bg-gradient-to-br from-blue-600 to-indigo-600'
-                : 'bg-gradient-to-br from-[#5B5CE6] to-[#7C3AED]'
+                ? 'bg-gradient-to-br from-blue-600 to-[#5578FF]'
+                : 'bg-gradient-to-br from-[#5578FF] to-[#9B79F7]'
           }`}
         >
           {type === 'group' ? (
@@ -69,9 +77,23 @@ export const Avatar: React.FC<AvatarProps> = ({
       {isOnline === true && type === 'direct' && (
         <span
           aria-label="Onlayn"
-          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#12122c]"
+          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-[#ECEFF7] dark:ring-[#12122c]"
         />
       )}
     </div>
   );
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="inline-flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return content;
 };
