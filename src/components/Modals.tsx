@@ -2,20 +2,28 @@ import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Ban,
+  BarChart2,
+  Bookmark,
   Check,
   Clock,
   Copy,
+  ExternalLink,
   FileText,
   Globe,
+  Link as LinkIcon,
   Lock,
+  LogOut,
   MessageCircle,
   MessageSquare,
+  Mic,
   Pin,
+  Plus,
   Search,
   Send,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  UserPlus,
   Users,
   Volume2,
   VolumeX,
@@ -403,7 +411,7 @@ export const ForwardModal: React.FC<{
   </div>
 );
 
-/* 4. Chat Info, Group/Channel Management, Media Gallery & Member Moderation Drawer */
+/* 4. Telegram-style Right Chat Info, Tabbed Shared Media & Member Management Drawer */
 export const ChatInfoModal: React.FC<{
   chat: ChatSummary;
   messages: MessageItem[];
@@ -411,6 +419,7 @@ export const ChatInfoModal: React.FC<{
   onChatUpdated: () => Promise<void>;
   onTogglePinChat: () => void;
   onToggleMuteChat: () => void;
+  onLeaveChat?: () => Promise<void>;
   onReportChat: (reason: string) => Promise<void>;
 }> = ({
   chat,
@@ -419,23 +428,58 @@ export const ChatInfoModal: React.FC<{
   onChatUpdated,
   onTogglePinChat,
   onToggleMuteChat,
+  onLeaveChat,
   onReportChat,
 }) => {
   const [members, setMembers] = useState<any[]>([]);
+  const [sharedTab, setSharedTab] = useState<'media' | 'files' | 'links' | 'voice' | 'members'>(
+    chat.type === 'direct' ? 'media' : 'members',
+  );
   const [reportText, setReportText] = useState('');
   const [reported, setReported] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [editTitle, setEditTitle] = useState(chat.title);
   const [editDesc, setEditDesc] = useState(chat.description || '');
   const [slowMode, setSlowMode] = useState(chat.slowModeSec || 0);
   const [isPublic, setIsPublic] = useState(chat.isPublic);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [addMemberQuery, setAddMemberQuery] = useState('');
+  const [candidateUsers, setCandidateUsers] = useState<any[]>([]);
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   const canManage =
     chat.type !== 'direct' && ['owner', 'admin'].includes(chat.memberRole);
   const canModerate =
     chat.type !== 'direct' && ['owner', 'admin', 'moderator'].includes(chat.memberRole);
 
-  const mediaItems = messages.filter((m) => !m.isDeleted && m.mediaUrl);
+  useEffect(() => {
+    setEditTitle(chat.title);
+    setEditDesc(chat.description || '');
+    setSlowMode(chat.slowModeSec || 0);
+    setIsPublic(chat.isPublic);
+    setSharedTab(chat.type === 'direct' ? 'media' : 'members');
+  }, [chat.id]);
+
+  const mediaItems = messages.filter(
+    (m) => !m.isDeleted && (m.kind === 'image' || m.kind === 'video') && m.mediaUrl,
+  );
+  const fileItems = messages.filter(
+    (m) => !m.isDeleted && m.kind === 'document' && m.mediaUrl,
+  );
+  const voiceItems = messages.filter(
+    (m) => !m.isDeleted && (m.kind === 'voice' || m.kind === 'audio') && m.mediaUrl,
+  );
+  const linkItems = messages
+    .filter((m) => !m.isDeleted && m.linkPreviewJson)
+    .map((m) => {
+      try {
+        const parsed = JSON.parse(m.linkPreviewJson!);
+        return { id: m.id, url: parsed.url as string, host: parsed.host as string, body: m.body };
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean) as Array<{ id: number; url: string; host: string; body: string }>;
 
   const loadMembers = async () => {
     const r = await apiFetch<{ members: any[] }>(`/api/chats/${chat.id}/members`);
@@ -445,6 +489,19 @@ export const ChatInfoModal: React.FC<{
   useEffect(() => {
     loadMembers();
   }, [chat.id]);
+
+  useEffect(() => {
+    if (!canModerate || addMemberQuery.trim().length < 2) {
+      setCandidateUsers([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      apiFetch<{ users: any[] }>(
+        `/api/users/search?q=${encodeURIComponent(addMemberQuery.trim())}`,
+      ).then((r) => setCandidateUsers(r.users));
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [addMemberQuery, canModerate]);
 
   const handleSaveGroupSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -460,6 +517,7 @@ export const ChatInfoModal: React.FC<{
         }),
       });
       await onChatUpdated();
+      setEditOpen(false);
     } finally {
       setSavingSettings(false);
     }
@@ -467,13 +525,14 @@ export const ChatInfoModal: React.FC<{
 
   const manageMember = async (
     userId: number,
-    action: 'role' | 'ban' | 'unban' | 'restrict' | 'remove',
+    action: 'add' | 'role' | 'ban' | 'unban' | 'restrict' | 'remove',
     role?: string,
   ) => {
     await apiFetch(`/api/chats/${chat.id}/members`, {
       method: 'POST',
       body: JSON.stringify({ action, userId, role, restrictedMinutes: 60 }),
     });
+    if (action === 'add') setAddMemberQuery('');
     await loadMembers();
     await onChatUpdated();
   };
@@ -481,257 +540,448 @@ export const ChatInfoModal: React.FC<{
   const copyInvite = () => {
     if (chat.inviteSlug) {
       navigator.clipboard?.writeText(chat.inviteSlug);
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 1600);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#20263A]/45 dark:bg-black/60 backdrop-blur-sm flex justify-end">
-      <div className="w-full max-w-md h-full bg-[#F5F6FA] dark:bg-[#111129] border-l border-[#DCE2EF] dark:border-white/10 overflow-y-auto p-6 space-y-6 shadow-2xl">
-        <div className="flex items-center justify-between">
-          <h3 className="font-display font-bold text-lg text-[#20263A] dark:text-white">
-            Chat maʼlumotlari
+    <div className="fixed inset-0 z-40 xl:static xl:inset-auto xl:z-auto flex justify-end shrink-0">
+      <div
+        onClick={onClose}
+        className="fixed inset-0 bg-[#20263A]/40 dark:bg-black/55 backdrop-blur-xs xl:hidden"
+      />
+      <aside className="relative z-10 w-full max-w-[360px] xl:w-[348px] h-full bg-[#F5F6FA] dark:bg-[#111129] border-l border-[#DCE2EF] dark:border-white/[0.08] flex flex-col overflow-hidden">
+        {/* Drawer Header */}
+        <div className="px-4 py-3.5 border-b border-[#DCE2EF] dark:border-white/[0.07] bg-white/80 dark:bg-[#141432] flex items-center justify-between gap-2">
+          <h3 className="font-display font-bold text-sm text-[#20263A] dark:text-white">
+            {chat.type === 'direct'
+              ? 'Foydalanuvchi maʼlumotlari'
+              : chat.type === 'channel'
+                ? 'Kanal maʼlumotlari'
+                : 'Guruh maʼlumotlari'}
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[#737D94] hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
+            className="p-1.5 rounded-full text-[#737D94] hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 rounded-2xl uz-card flex flex-col items-center text-center space-y-2">
-          <Avatar src={chat.avatarUrl} name={chat.title} type={chat.type} size="xl" />
-          <div className="font-display font-bold text-lg text-[#20263A] dark:text-white">
-            {chat.title}
-          </div>
-          {chat.description && (
-            <p className="text-xs text-[#737D94] dark:text-slate-400">{chat.description}</p>
-          )}
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={onTogglePinChat}
-            className="p-3 rounded-xl bg-white dark:bg-white/[0.05] border border-[#DCE2EF] dark:border-transparent text-xs font-medium text-[#20263A] dark:text-slate-200 hover:bg-[#E4E9F5] flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <Pin className="w-4 h-4 text-[#5578FF]" />
-            <span>{chat.isPinned ? 'Boʻshatish' : 'Chatni mahkamlash'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleMuteChat}
-            className="p-3 rounded-xl bg-white dark:bg-white/[0.05] border border-[#DCE2EF] dark:border-transparent text-xs font-medium text-[#20263A] dark:text-slate-200 hover:bg-[#E4E9F5] flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            {chat.isMuted ? (
-              <Volume2 className="w-4 h-4 text-[#5578FF]" />
+        <div className="flex-1 overflow-y-auto p-4 space-y-5">
+          {/* Profile Card */}
+          <div className="p-4 rounded-2xl uz-card flex flex-col items-center text-center space-y-2">
+            {chat.isSelfChat ? (
+              <div className="w-20 h-20 rounded-full neon-gradient text-white flex items-center justify-center">
+                <Bookmark className="w-8 h-8" />
+              </div>
             ) : (
-              <VolumeX className="w-4 h-4 text-[#737D94]" />
+              <Avatar src={chat.avatarUrl} name={chat.title} type={chat.type} size="xl" />
             )}
-            <span>{chat.isMuted ? 'Ovozni yoqish' : 'Ovozsiz'}</span>
-          </button>
-        </div>
+            <div className="font-display font-bold text-base text-[#20263A] dark:text-white">
+              {chat.title}
+            </div>
+            {chat.peer?.username && (
+              <div className="text-xs font-medium text-[#5578FF] dark:text-sky-400">
+                @{chat.peer.username}
+              </div>
+            )}
+            {chat.description && (
+              <p className="text-xs text-[#737D94] dark:text-slate-400 leading-relaxed">
+                {chat.description}
+              </p>
+            )}
+          </div>
 
-        {chat.inviteSlug && (
-          <div className="p-3.5 rounded-xl bg-[#ECEFF7] dark:bg-indigo-500/10 border border-[#DCE2EF] dark:border-indigo-500/20 flex items-center justify-between gap-2 text-xs">
-            <span className="font-mono-num text-[#5578FF] dark:text-indigo-300 truncate">
-              Taklif kodi: {chat.inviteSlug}
-            </span>
+          {/* Quick Actions */}
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={copyInvite}
-              className="p-1.5 rounded-lg neon-gradient text-white cursor-pointer"
+              onClick={onTogglePinChat}
+              className="p-2.5 rounded-xl bg-white dark:bg-white/[0.05] border border-[#DCE2EF] dark:border-transparent text-xs font-medium text-[#20263A] dark:text-slate-200 hover:bg-[#E4E9F5] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Copy className="w-3.5 h-3.5" />
+              <Pin className="w-3.5 h-3.5 text-[#5578FF]" />
+              <span>{chat.isPinned ? 'Boʻshatish' : 'Mahkamlash'}</span>
             </button>
-          </div>
-        )}
-
-        {/* Group/Channel Settings */}
-        {canManage && (
-          <form
-            onSubmit={handleSaveGroupSettings}
-            className="p-4 rounded-2xl uz-card space-y-3"
-          >
-            <div className="font-display font-semibold text-xs text-[#20263A] dark:text-white">
-              Guruh/Kanal sozlamalari
-            </div>
-            <input
-              type="text"
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[#F5F6FA] dark:bg-[#19193c] text-xs text-[#20263A] dark:text-white border border-[#DCE2EF] dark:border-white/10"
-            />
-            <textarea
-              rows={2}
-              value={editDesc}
-              onChange={(e) => setEditDesc(e.target.value)}
-              placeholder="Tavsif..."
-              className="w-full px-3 py-2 rounded-xl bg-[#F5F6FA] dark:bg-[#19193c] text-xs text-[#20263A] dark:text-white border border-[#DCE2EF] dark:border-white/10"
-            />
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[#737D94] dark:text-slate-300 flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5" />
-                Sekin rejim (soniya):
-              </span>
-              <select
-                value={slowMode}
-                onChange={(e) => setSlowMode(Number(e.target.value))}
-                className="px-2.5 py-1 rounded-lg bg-[#F5F6FA] dark:bg-[#19193c] border border-[#DCE2EF] dark:border-transparent text-[#20263A] dark:text-white"
-              >
-                <option value={0}>Oʻchirilgan</option>
-                <option value={5}>5 soniya</option>
-                <option value={15}>15 soniya</option>
-                <option value={30}>30 soniya</option>
-                <option value={60}>1 daqiqa</option>
-                <option value={300}>5 daqiqa</option>
-              </select>
-            </div>
-            <label className="flex items-center justify-between text-xs text-[#20263A] dark:text-slate-300">
-              <span>Ochiq qidiruvda koʻrinsin</span>
-              <input
-                type="checkbox"
-                checked={isPublic}
-                onChange={(e) => setIsPublic(e.target.checked)}
-              />
-            </label>
             <button
-              type="submit"
-              disabled={savingSettings}
-              className="w-full py-2 rounded-xl neon-gradient text-white text-xs font-semibold cursor-pointer"
+              type="button"
+              onClick={onToggleMuteChat}
+              className="p-2.5 rounded-xl bg-white dark:bg-white/[0.05] border border-[#DCE2EF] dark:border-transparent text-xs font-medium text-[#20263A] dark:text-slate-200 hover:bg-[#E4E9F5] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
-              {savingSettings ? 'Saqlanmoqda...' : 'Oʻzgarishlarni saqlash'}
+              {chat.isMuted ? (
+                <Volume2 className="w-3.5 h-3.5 text-[#5578FF]" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5 text-[#737D94]" />
+              )}
+              <span>{chat.isMuted ? 'Ovozni yoqish' : 'Ovozsiz'}</span>
             </button>
-          </form>
-        )}
-
-        {/* Media Gallery */}
-        <div className="space-y-2.5">
-          <h4 className="font-display font-semibold text-sm text-[#20263A] dark:text-white">
-            Media galereya ({mediaItems.length})
-          </h4>
-          {mediaItems.length === 0 ? (
-            <p className="text-xs text-[#737D94]">Hozircha media fayllar yoʻq</p>
-          ) : (
-            <div className="grid grid-cols-3 gap-2">
-              {mediaItems.map((m) => (
-                <a
-                  key={m.id}
-                  href={m.mediaUrl || '#'}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="aspect-square rounded-xl overflow-hidden bg-white dark:bg-white/[0.05] border border-[#DCE2EF] dark:border-transparent flex items-center justify-center"
-                >
-                  {m.kind === 'image' && m.mediaUrl ? (
-                    <img
-                      src={m.mediaUrl}
-                      alt={m.mediaName || 'Media'}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <FileText className="w-5 h-5 text-[#5578FF]" />
-                  )}
-                </a>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Members */}
-        <div className="space-y-2.5">
-          <h4 className="font-display font-semibold text-sm text-[#20263A] dark:text-white flex items-center gap-2">
-            <Users className="w-4 h-4 text-[#5578FF]" />
-            <span>Ishtirokchilar ({members.length})</span>
-          </h4>
-          <div className="p-3 rounded-2xl uz-card space-y-2">
-            {members.map((m) => (
-              <div key={m.userId} className="flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Avatar src={m.avatarUrl} name={m.displayName} size="sm" isOnline={m.isOnline} />
-                  <div className="min-w-0">
-                    <div className="font-medium text-[#20263A] dark:text-white truncate">
-                      {m.displayName}
-                    </div>
-                    <div className="text-[#737D94] truncate">
-                      @{m.username} {m.isBanned ? '· Ban' : ''}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  {canModerate && m.role !== 'owner' ? (
-                    <>
-                      {canManage && (
-                        <select
-                          value={m.role}
-                          onChange={(e) => manageMember(m.userId, 'role', e.target.value)}
-                          className="px-1.5 py-1 rounded bg-[#F5F6FA] dark:bg-[#1b1b3e] border border-[#DCE2EF] dark:border-transparent text-[11px] text-[#20263A] dark:text-white"
-                        >
-                          <option value="member">member</option>
-                          <option value="moderator">moderator</option>
-                          <option value="admin">admin</option>
-                        </select>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => manageMember(m.userId, m.isBanned ? 'unban' : 'ban')}
-                        title={m.isBanned ? 'Bandan chiqarish' : 'Ban qilish'}
-                        className="p-1 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
-                      >
-                        <Ban className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => manageMember(m.userId, 'remove')}
-                        title="Chiqarish"
-                        className="p-1 text-[#737D94] hover:text-rose-500 rounded cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  ) : (
-                    <span className="text-[#5578FF] font-medium">{m.role}</span>
-                  )}
-                </div>
-              </div>
-            ))}
           </div>
-        </div>
 
-        {/* Report */}
-        <div className="pt-4 border-t border-[#DCE2EF] dark:border-white/[0.07] space-y-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-amber-600 dark:text-amber-500">
-            <ShieldAlert className="w-4 h-4" />
-            <span>Shikoyat yuborish</span>
-          </div>
-          {reported ? (
-            <p className="text-xs text-emerald-600 dark:text-emerald-400">Shikoyatingiz moderatorlarga yuborildi.</p>
-          ) : (
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={reportText}
-                onChange={(e) => setReportText(e.target.value)}
-                placeholder="Sababini yozing..."
-                className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#1b1b3e] border border-[#DCE2EF] dark:border-white/10 text-xs text-[#20263A] dark:text-white"
-              />
+          {chat.inviteSlug && (
+            <div className="p-3 rounded-xl bg-[#ECEFF7] dark:bg-indigo-500/10 border border-[#DCE2EF] dark:border-indigo-500/20 flex items-center justify-between gap-2 text-xs">
+              <span className="font-mono-num text-[#5578FF] dark:text-indigo-300 truncate">
+                Taklif kodi: {chat.inviteSlug}
+              </span>
               <button
                 type="button"
-                onClick={async () => {
-                  if (!reportText.trim()) return;
-                  await onReportChat(reportText);
-                  setReported(true);
-                  setReportText('');
-                }}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 text-white text-xs font-medium cursor-pointer"
+                onClick={copyInvite}
+                className="p-1.5 rounded-lg neon-gradient text-white cursor-pointer shrink-0"
               >
-                Yuborish
+                {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               </button>
             </div>
           )}
+
+          {/* Group/Channel Settings Toggle */}
+          {canManage && (
+            <div className="rounded-2xl uz-card overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setEditOpen((s) => !s)}
+                className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-[#20263A] dark:text-white cursor-pointer"
+              >
+                <span>Guruh/Kanal sozlamalari</span>
+                <span className="text-[#5578FF]">{editOpen ? 'Yopish' : 'Tahrirlash'}</span>
+              </button>
+              {editOpen && (
+                <form onSubmit={handleSaveGroupSettings} className="px-4 pb-4 space-y-2.5">
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#F5F6FA] dark:bg-[#19193c] text-xs text-[#20263A] dark:text-white border border-[#DCE2EF] dark:border-white/10"
+                  />
+                  <textarea
+                    rows={2}
+                    value={editDesc}
+                    onChange={(e) => setEditDesc(e.target.value)}
+                    placeholder="Tavsif..."
+                    className="w-full px-3 py-2 rounded-xl bg-[#F5F6FA] dark:bg-[#19193c] text-xs text-[#20263A] dark:text-white border border-[#DCE2EF] dark:border-white/10"
+                  />
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#737D94] dark:text-slate-300 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5" />
+                      Sekin rejim:
+                    </span>
+                    <select
+                      value={slowMode}
+                      onChange={(e) => setSlowMode(Number(e.target.value))}
+                      className="px-2 py-1 rounded-lg bg-[#F5F6FA] dark:bg-[#19193c] border border-[#DCE2EF] dark:border-transparent text-[#20263A] dark:text-white"
+                    >
+                      <option value={0}>Oʻchirilgan</option>
+                      <option value={5}>5 soniya</option>
+                      <option value={15}>15 soniya</option>
+                      <option value={30}>30 soniya</option>
+                      <option value={60}>1 daqiqa</option>
+                      <option value={300}>5 daqiqa</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center justify-between text-xs text-[#20263A] dark:text-slate-300">
+                    <span>Ochiq qidiruvda koʻrinsin</span>
+                    <input
+                      type="checkbox"
+                      checked={isPublic}
+                      onChange={(e) => setIsPublic(e.target.checked)}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="w-full py-2 rounded-xl neon-gradient text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {savingSettings ? 'Saqlanmoqda...' : 'Saqlash'}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* Telegram Shared Content Tabs */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-1 border-b border-[#DCE2EF] dark:border-white/[0.08] overflow-x-auto no-scrollbar">
+              {(
+                [
+                  ...(chat.type !== 'direct'
+                    ? [['members', `Aʼzo (${members.length})`] as const]
+                    : []),
+                  ['media', `Media (${mediaItems.length})`] as const,
+                  ['files', `Fayl (${fileItems.length})`] as const,
+                  ['links', `Havola (${linkItems.length})`] as const,
+                  ['voice', `Ovoz (${voiceItems.length})`] as const,
+                ]
+              ).map(([tabKey, label]) => {
+                const active = sharedTab === tabKey;
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => setSharedTab(tabKey)}
+                    className={`relative px-2.5 py-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer shrink-0 ${
+                      active
+                        ? 'text-[#5578FF] dark:text-sky-400'
+                        : 'text-[#737D94] dark:text-slate-400 hover:text-[#20263A] dark:hover:text-white'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    {active && (
+                      <span className="absolute bottom-0 left-1.5 right-1.5 h-[2px] rounded-t-full bg-[#5578FF] dark:bg-sky-400" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {sharedTab === 'media' &&
+              (mediaItems.length === 0 ? (
+                <p className="text-xs text-[#737D94] py-4 text-center">Hozircha foto va video yoʻq</p>
+              ) : (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {mediaItems.map((m) => (
+                    <a
+                      key={m.id}
+                      href={m.mediaUrl || '#'}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="aspect-square rounded-xl overflow-hidden bg-white dark:bg-white/[0.05] border border-[#DCE2EF] dark:border-transparent flex items-center justify-center"
+                    >
+                      {m.kind === 'image' && m.mediaUrl ? (
+                        <img
+                          src={m.mediaUrl}
+                          alt={m.mediaName || 'Media'}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <video src={m.mediaUrl || undefined} className="w-full h-full object-cover" />
+                      )}
+                    </a>
+                  ))}
+                </div>
+              ))}
+
+            {sharedTab === 'files' &&
+              (fileItems.length === 0 ? (
+                <p className="text-xs text-[#737D94] py-4 text-center">Hujjatlar topilmadi</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {fileItems.map((f) => (
+                    <a
+                      key={f.id}
+                      href={f.mediaUrl || '#'}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white dark:bg-white/[0.04] border border-[#DCE2EF] dark:border-white/[0.06] text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/[0.08]"
+                    >
+                      <FileText className="w-4 h-4 text-[#5578FF] shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium text-[#20263A] dark:text-white truncate">
+                          {f.mediaName || 'Hujjat'}
+                        </div>
+                        {f.mediaSize && (
+                          <div className="text-[11px] text-[#737D94] font-mono-num">
+                            {Math.round(f.mediaSize / 1024)} KB
+                          </div>
+                        )}
+                      </div>
+                    </a>
+                  ))}
+                </div>
+              ))}
+
+            {sharedTab === 'links' &&
+              (linkItems.length === 0 ? (
+                <p className="text-xs text-[#737D94] py-4 text-center">Havolalar topilmadi</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {linkItems.map((lk) => (
+                    <a
+                      key={lk.id}
+                      href={lk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-white/[0.04] border border-[#DCE2EF] dark:border-white/[0.06] text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/[0.08]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <LinkIcon className="w-3.5 h-3.5 text-[#5578FF] shrink-0" />
+                        <span className="truncate font-medium text-[#20263A] dark:text-white">
+                          {lk.host}
+                        </span>
+                      </div>
+                      <ExternalLink className="w-3.5 h-3.5 text-[#737D94] shrink-0" />
+                    </a>
+                  ))}
+                </div>
+              ))}
+
+            {sharedTab === 'voice' &&
+              (voiceItems.length === 0 ? (
+                <p className="text-xs text-[#737D94] py-4 text-center">Ovozli xabarlar yoʻq</p>
+              ) : (
+                <div className="space-y-2">
+                  {voiceItems.map((v) => (
+                    <div
+                      key={v.id}
+                      className="p-2.5 rounded-xl bg-white dark:bg-white/[0.04] border border-[#DCE2EF] dark:border-white/[0.06] space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-[#737D94]">
+                        <span className="inline-flex items-center gap-1 font-medium text-[#20263A] dark:text-slate-200">
+                          <Mic className="w-3 h-3 text-[#5578FF]" />
+                          {v.senderName || 'Foydalanuvchi'}
+                        </span>
+                        <span className="font-mono-num">
+                          {new Date(v.createdAt).toLocaleDateString('uz-UZ')}
+                        </span>
+                      </div>
+                      {v.mediaUrl && <audio src={v.mediaUrl} controls className="w-full h-8" />}
+                    </div>
+                  ))}
+                </div>
+              ))}
+
+            {sharedTab === 'members' && (
+              <div className="space-y-2.5">
+                {canModerate && (
+                  <div className="space-y-1.5">
+                    <div className="relative">
+                      <UserPlus className="w-3.5 h-3.5 text-[#737D94] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={addMemberQuery}
+                        onChange={(e) => setAddMemberQuery(e.target.value)}
+                        placeholder="Aʼzo qoʻshish (ism yoki @username)..."
+                        className="w-full pl-8 pr-3 py-2 rounded-xl bg-white dark:bg-[#19193c] border border-[#DCE2EF] dark:border-white/10 text-xs text-[#20263A] dark:text-white focus:outline-none"
+                      />
+                    </div>
+                    {candidateUsers.length > 0 && (
+                      <div className="rounded-xl uz-card p-1.5 space-y-1 max-h-40 overflow-y-auto">
+                        {candidateUsers
+                          .filter((u) => !members.some((m) => m.userId === u.id))
+                          .map((u) => (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => manageMember(u.id, 'add')}
+                              className="w-full flex items-center justify-between p-1.5 rounded-lg hover:bg-[#E4E9F5] dark:hover:bg-white/10 text-xs cursor-pointer"
+                            >
+                              <span className="truncate font-medium text-[#20263A] dark:text-white">
+                                {u.displayName} (@{u.username})
+                              </span>
+                              <Plus className="w-3.5 h-3.5 text-[#5578FF]" />
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="p-2.5 rounded-2xl uz-card space-y-2">
+                  {members.map((m) => (
+                    <div key={m.userId} className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Avatar src={m.avatarUrl} name={m.displayName} size="sm" isOnline={m.isOnline} />
+                        <div className="min-w-0">
+                          <div className="font-medium text-[#20263A] dark:text-white truncate">
+                            {m.displayName}
+                          </div>
+                          <div className="text-[11px] text-[#737D94] truncate">
+                            @{m.username} {m.isBanned ? '· Ban' : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {canModerate && m.role !== 'owner' ? (
+                          <>
+                            {canManage && (
+                              <select
+                                value={m.role}
+                                onChange={(e) => manageMember(m.userId, 'role', e.target.value)}
+                                className="px-1.5 py-1 rounded bg-[#F5F6FA] dark:bg-[#1b1b3e] border border-[#DCE2EF] dark:border-transparent text-[10px] text-[#20263A] dark:text-white"
+                              >
+                                <option value="member">member</option>
+                                <option value="moderator">moderator</option>
+                                <option value="admin">admin</option>
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => manageMember(m.userId, m.isBanned ? 'unban' : 'ban')}
+                              title={m.isBanned ? 'Bandan chiqarish' : 'Ban qilish'}
+                              className="p-1 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => manageMember(m.userId, 'remove')}
+                              title="Chiqarish"
+                              className="p-1 text-[#737D94] hover:text-rose-500 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-[#5578FF] font-medium">{m.role}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Leave Group / Channel */}
+          {chat.type !== 'direct' && chat.memberRole !== 'owner' && onLeaveChat && (
+            <button
+              type="button"
+              onClick={onLeaveChat}
+              className="w-full py-2.5 px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{chat.type === 'channel' ? 'Kanaldan chiqish' : 'Guruhdan chiqish'}</span>
+            </button>
+          )}
+
+          {/* Report */}
+          {!chat.isSelfChat && (
+            <div className="pt-3 border-t border-[#DCE2EF] dark:border-white/[0.07] space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-600 dark:text-amber-500">
+                <ShieldAlert className="w-4 h-4" />
+                <span>Shikoyat yuborish</span>
+              </div>
+              {reported ? (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                  Shikoyatingiz moderatorlarga yuborildi.
+                </p>
+              ) : (
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={reportText}
+                    onChange={(e) => setReportText(e.target.value)}
+                    placeholder="Sababini yozing..."
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#1b1b3e] border border-[#DCE2EF] dark:border-white/10 text-xs text-[#20263A] dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!reportText.trim()) return;
+                      await onReportChat(reportText);
+                      setReported(true);
+                      setReportText('');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Yuborish
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+      </aside>
     </div>
   );
 };
@@ -1166,6 +1416,173 @@ export const QrProfileModal: React.FC<{
           {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
           <span>{copied ? 'Havola nusxalandi' : 'Profil havolasini nusxalash'}</span>
         </button>
+      </div>
+    </div>
+  );
+};
+
+/* 9. Telegram-Style Poll / Quiz Creator Modal */
+export const PollCreatorModal: React.FC<{
+  onClose: () => void;
+  onCreatePoll: (payload: {
+    question: string;
+    options: string[];
+    allowsMultiple: boolean;
+    isAnonymous: boolean;
+    isQuiz: boolean;
+    correctOptionIndex: number | null;
+  }) => Promise<void>;
+}> = ({ onClose, onCreatePoll }) => {
+  const [question, setQuestion] = useState('');
+  const [options, setOptions] = useState(['', '']);
+  const [isAnonymous, setIsAnonymous] = useState(true);
+  const [allowsMultiple, setAllowsMultiple] = useState(false);
+  const [isQuiz, setIsQuiz] = useState(false);
+  const [correctOptionIndex, setCorrectOptionIndex] = useState<number>(0);
+  const [submitting, setSubmitting] = useState(false);
+
+  const validOptions = options.map((o) => o.trim()).filter(Boolean);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!question.trim() || validOptions.length < 2) return;
+    setSubmitting(true);
+    try {
+      await onCreatePoll({
+        question: question.trim(),
+        options: validOptions,
+        allowsMultiple: isQuiz ? false : allowsMultiple,
+        isAnonymous,
+        isQuiz,
+        correctOptionIndex: isQuiz ? correctOptionIndex : null,
+      });
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className={MODAL_BACKDROP}>
+      <div className="w-full max-w-md rounded-2xl uz-glass overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#DCE2EF] dark:border-white/[0.08] bg-[#F5F6FA]/75 dark:bg-transparent flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <BarChart2 className="w-4 h-4 text-[#5578FF]" />
+            <h3 className="font-display font-bold text-base text-[#20263A] dark:text-white">
+              Yangi soʻrovnoma
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-[#737D94] hover:bg-[#E4E9F5] cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-[#737D94]">Savol</label>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              placeholder="Masalan: Uchrashuvni qachon oʻtkazamiz?"
+              className={INPUT_CLASS}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-[#737D94]">Javob variantlari</label>
+            {options.map((opt, idx) => (
+              <div key={idx} className="flex items-center gap-2">
+                {isQuiz && (
+                  <input
+                    type="radio"
+                    name="quiz-correct"
+                    checked={correctOptionIndex === idx}
+                    onChange={() => setCorrectOptionIndex(idx)}
+                    title="Toʻgʻri javob"
+                    className="accent-emerald-500 cursor-pointer"
+                  />
+                )}
+                <input
+                  type="text"
+                  value={opt}
+                  onChange={(e) =>
+                    setOptions((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
+                  }
+                  placeholder={`Variant ${idx + 1}`}
+                  className={INPUT_CLASS}
+                />
+                {options.length > 2 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOptions((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="p-2 rounded-lg text-[#737D94] hover:text-rose-500 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            ))}
+            {options.length < 8 && (
+              <button
+                type="button"
+                onClick={() => setOptions((prev) => [...prev, ''])}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5578FF] hover:underline cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Variant qoʻshish</span>
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2 pt-2 border-t border-[#DCE2EF] dark:border-white/[0.08] text-xs">
+            <label className="flex items-center justify-between text-[#20263A] dark:text-slate-200 cursor-pointer">
+              <span>Anonim ovoz berish</span>
+              <input
+                type="checkbox"
+                checked={isAnonymous}
+                onChange={(e) => setIsAnonymous(e.target.checked)}
+                className="accent-[#5578FF]"
+              />
+            </label>
+            {!isQuiz && (
+              <label className="flex items-center justify-between text-[#20263A] dark:text-slate-200 cursor-pointer">
+                <span>Bir nechta javob tanlash</span>
+                <input
+                  type="checkbox"
+                  checked={allowsMultiple}
+                  onChange={(e) => setAllowsMultiple(e.target.checked)}
+                  className="accent-[#5578FF]"
+                />
+              </label>
+            )}
+            <label className="flex items-center justify-between text-[#20263A] dark:text-slate-200 cursor-pointer">
+              <span>Viktorina rejimi (toʻgʻri javobni belgilash)</span>
+              <input
+                type="checkbox"
+                checked={isQuiz}
+                onChange={(e) => setIsQuiz(e.target.checked)}
+                className="accent-[#5578FF]"
+              />
+            </label>
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting || !question.trim() || validOptions.length < 2}
+            className="w-full py-2.5 rounded-xl neon-gradient text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+          >
+            {submitting ? 'Yuborilmoqda...' : 'Soʻrovnomani yuborish'}
+          </button>
+        </form>
       </div>
     </div>
   );

@@ -44,6 +44,7 @@ import {
   ForwardModal,
   GlobalSearchModal,
   NewChatModal,
+  PollCreatorModal,
   SafetyVerifyModal,
 } from './components/Modals.tsx';
 import { preloadRegionAsset } from './data/regions.ts';
@@ -83,6 +84,7 @@ export default function App() {
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showSafetyVerify, setShowSafetyVerify] = useState(false);
   const [showAvatarEditor, setShowAvatarEditor] = useState(false);
+  const [showPollCreator, setShowPollCreator] = useState(false);
   const [commentsMsg, setCommentsMsg] = useState<MessageItem | null>(null);
   const [forwardMsgs, setForwardMsgs] = useState<MessageItem[] | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
@@ -369,6 +371,21 @@ export default function App() {
                   m.id === data.messageId ? { ...m, reactions: data.reactions } : m,
                 ),
               );
+            } else if (event === 'message:poll') {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === data.messageId && m.poll
+                    ? {
+                        ...m,
+                        poll: {
+                          ...m.poll,
+                          options: data.options,
+                          totalVotes: data.totalVotes,
+                        },
+                      }
+                    : m,
+                ),
+              );
             } else if (event === 'receipt:update') {
               if (data.chatId === selectedChatIdRef.current) {
                 setMessages((prev) =>
@@ -589,6 +606,17 @@ export default function App() {
     loadChats();
   };
 
+  const openSavedMessages = useCallback(async () => {
+    const res = await apiFetch<{ chatId: number }>('/api/chats', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'self' }),
+    });
+    await loadChats();
+    setSelectedChatId(res.chatId);
+    setActiveNav('chats');
+    setMobileShowThread(true);
+  }, [loadChats]);
+
   const handleStartCall = (chat: ChatSummary, callType: 'audio' | 'video') => {
     const peerId = chat.peer?.id;
     setActiveCall({
@@ -668,6 +696,9 @@ export default function App() {
         lang={lang}
         onChangeLang={handleChangeLang}
         region={appearance.region}
+        onChangeRegion={(nextRegion) =>
+          setAppearance((prev) => ({ ...prev, region: nextRegion }))
+        }
         onEmailAuthenticated={(accessToken, expiresInSec, profile) => {
           setEmailSessionToken(accessToken, expiresInSec);
           bootstrapSignedInUser(profile);
@@ -733,6 +764,8 @@ export default function App() {
         region={appearance.region}
         onToggleTheme={() => handleToggleTheme()}
         onOpenGlobalSearch={() => setShowGlobalSearch(true)}
+        onOpenNewChat={() => setShowNewChat(true)}
+        onOpenSavedMessages={openSavedMessages}
         onOpenAvatarEditor={() => setShowAvatarEditor(true)}
         onOpenRegionSettings={() => {
           setSettingsCatTrigger('appearance');
@@ -790,6 +823,8 @@ export default function App() {
             <ChatListPanel
               chats={chats}
               folders={folders}
+              currentUserId={user.id}
+              typingByChat={typingByChat}
               selectedChatId={selectedChatId}
               onSelectChat={(id) => {
                 setSelectedChatId(id);
@@ -797,15 +832,7 @@ export default function App() {
               }}
               onOpenNewChat={() => setShowNewChat(true)}
               onOpenDiscover={() => setShowDiscover(true)}
-              onOpenSavedMessages={async () => {
-                const res = await apiFetch<{ chatId: number }>('/api/chats', {
-                  method: 'POST',
-                  body: JSON.stringify({ type: 'self' }),
-                });
-                await loadChats();
-                setSelectedChatId(res.chatId);
-                setMobileShowThread(true);
-              }}
+              onOpenSavedMessages={openSavedMessages}
               onOpenMobileMenu={() => setMobileSidebarOpen(true)}
               onCreateFolder={async (name) => {
                 await apiFetch('/api/folders', {
@@ -847,6 +874,7 @@ export default function App() {
               region={appearance.region}
               loading={messagesLoading}
               density={appearance.density}
+              infoOpen={showChatInfo}
               onBack={() => setMobileShowThread(false)}
               onLoadOlder={loadOlderMessages}
               onSendMessage={handleSendMessage}
@@ -873,6 +901,49 @@ export default function App() {
                   body: JSON.stringify({ emoji }),
                 });
               }}
+              onVotePoll={async (id, optionIndex) => {
+                const res = await apiFetch<{ poll: MessageItem['poll'] }>(
+                  `/api/messages/${id}/vote`,
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({ optionIndex }),
+                  },
+                );
+                if (res.poll) {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === id ? { ...m, poll: res.poll } : m)),
+                  );
+                }
+              }}
+              onPublishScheduled={async (id) => {
+                const res = await apiFetch<{ message?: MessageItem }>(
+                  `/api/messages/${id}/publish-now`,
+                  { method: 'POST' },
+                );
+                if (res.message) {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === id ? res.message! : m)),
+                  );
+                } else if (selectedChatId) {
+                  await loadMessages(selectedChatId);
+                }
+                loadChats();
+              }}
+              onOpenPollCreator={() => setShowPollCreator(true)}
+              onClearChatHistory={async () => {
+                if (!selectedChatId) return;
+                await apiFetch(`/api/chats/${selectedChatId}/clear`, { method: 'POST' });
+                setMessages([]);
+                await loadChats();
+              }}
+              onToggleMuteChat={async () => {
+                if (!selectedChat) return;
+                await apiFetch(`/api/chats/${selectedChat.id}/member`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ isMuted: !selectedChat.isMuted }),
+                });
+                await loadChats();
+              }}
               onForwardMessage={(msg) => setForwardMsgs([msg])}
               onBulkForward={(msgs) => setForwardMsgs(msgs)}
               onOpenComments={(msg) => setCommentsMsg(msg)}
@@ -889,7 +960,7 @@ export default function App() {
                 });
               }}
               onStartCall={(type) => selectedChat && handleStartCall(selectedChat, type)}
-              onOpenChatInfo={() => setShowChatInfo(true)}
+              onOpenChatInfo={() => setShowChatInfo((s) => !s)}
               onTyping={(isTyping) => {
                 if (
                   selectedChatId &&
@@ -913,6 +984,48 @@ export default function App() {
               }}
             />
           </div>
+
+          {showChatInfo && selectedChat && (
+            <ChatInfoModal
+              chat={selectedChat}
+              messages={messages}
+              onClose={() => setShowChatInfo(false)}
+              onChatUpdated={loadChats}
+              onTogglePinChat={async () => {
+                await apiFetch(`/api/chats/${selectedChat.id}/member`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ isPinned: !selectedChat.isPinned }),
+                });
+                await loadChats();
+              }}
+              onToggleMuteChat={async () => {
+                await apiFetch(`/api/chats/${selectedChat.id}/member`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ isMuted: !selectedChat.isMuted }),
+                });
+                await loadChats();
+              }}
+              onLeaveChat={async () => {
+                await apiFetch(`/api/chats/${selectedChat.id}/leave`, {
+                  method: 'POST',
+                });
+                setShowChatInfo(false);
+                setSelectedChatId(null);
+                setMobileShowThread(false);
+                await loadChats();
+              }}
+              onReportChat={async (reason) => {
+                await apiFetch('/api/reports', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    targetChatId: selectedChat.id,
+                    targetUserId: selectedChat.peer?.id || null,
+                    reason,
+                  }),
+                });
+              }}
+            />
+          )}
         </div>
       )}
 
@@ -1041,34 +1154,13 @@ export default function App() {
         />
       )}
 
-      {showChatInfo && selectedChat && (
-        <ChatInfoModal
-          chat={selectedChat}
-          messages={messages}
-          onClose={() => setShowChatInfo(false)}
-          onChatUpdated={loadChats}
-          onTogglePinChat={async () => {
-            await apiFetch(`/api/chats/${selectedChat.id}/member`, {
-              method: 'PATCH',
-              body: JSON.stringify({ isPinned: !selectedChat.isPinned }),
-            });
-            await loadChats();
-          }}
-          onToggleMuteChat={async () => {
-            await apiFetch(`/api/chats/${selectedChat.id}/member`, {
-              method: 'PATCH',
-              body: JSON.stringify({ isMuted: !selectedChat.isMuted }),
-            });
-            await loadChats();
-          }}
-          onReportChat={async (reason) => {
-            await apiFetch('/api/reports', {
-              method: 'POST',
-              body: JSON.stringify({
-                targetChatId: selectedChat.id,
-                targetUserId: selectedChat.peer?.id || null,
-                reason,
-              }),
+      {showPollCreator && selectedChatId && (
+        <PollCreatorModal
+          onClose={() => setShowPollCreator(false)}
+          onCreatePoll={async (pollPayload) => {
+            await handleSendMessage({
+              kind: 'poll',
+              body: JSON.stringify(pollPayload),
             });
           }}
         />

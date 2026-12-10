@@ -1,19 +1,20 @@
 import React from 'react';
 import {
+  Bookmark,
   Camera,
   LogOut,
   MapPin,
+  Menu,
   MessageSquare,
   Moon,
   PanelLeftClose,
-  PanelLeftOpen,
   Phone,
   Search,
-  Send,
   Settings,
   Shield,
   StickyNote,
   Sun,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -38,6 +39,8 @@ interface SidebarNavProps {
   region?: UzbekistanRegionId;
   onToggleTheme: () => void;
   onOpenGlobalSearch: () => void;
+  onOpenNewChat?: () => void;
+  onOpenSavedMessages?: () => void;
   onOpenAvatarEditor?: () => void;
   onOpenRegionSettings?: () => void;
   onSignOut: () => void;
@@ -57,6 +60,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   region,
   onToggleTheme,
   onOpenGlobalSearch,
+  onOpenNewChat,
+  onOpenSavedMessages,
   onOpenAvatarEditor,
   onOpenRegionSettings,
   onSignOut,
@@ -77,33 +82,33 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     {
       id: 'chats',
       label: t.chats,
-      icon: <MessageSquare className="w-4 h-4 shrink-0" />,
+      icon: <MessageSquare className="w-[18px] h-[18px] shrink-0" />,
       badge: totalUnread,
     },
     {
       id: 'contacts',
       label: t.contacts,
-      icon: <Users className="w-4 h-4 shrink-0" />,
+      icon: <Users className="w-[18px] h-[18px] shrink-0" />,
     },
     {
       id: 'calls',
       label: t.calls,
-      icon: <Phone className="w-4 h-4 shrink-0" />,
+      icon: <Phone className="w-[18px] h-[18px] shrink-0" />,
     },
     {
       id: 'notes',
       label: t.notes,
-      icon: <StickyNote className="w-4 h-4 shrink-0" />,
+      icon: <StickyNote className="w-[18px] h-[18px] shrink-0" />,
     },
     {
       id: 'privacy',
       label: t.privacy,
-      icon: <Shield className="w-4 h-4 shrink-0" />,
+      icon: <Shield className="w-[18px] h-[18px] shrink-0" />,
     },
     {
       id: 'settings',
       label: t.settings,
-      icon: <Settings className="w-4 h-4 shrink-0" />,
+      icon: <Settings className="w-[18px] h-[18px] shrink-0" />,
     },
   ];
 
@@ -120,75 +125,163 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
     return (
       <div className="h-full flex flex-col justify-between relative overflow-hidden">
-        {/* Top Brand + Collapse/Theme Controls */}
-        <div className={`${isMini ? 'p-3' : 'p-4'} space-y-4 relative z-10`}>
-          <div
-            className={`flex items-center ${
-              isMini ? 'flex-col gap-2' : 'justify-between gap-2'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl neon-gradient flex items-center justify-center shrink-0">
-                <Send className="w-4 h-4 text-white -translate-x-0.5" />
-              </div>
-              {!isMini && (
-                <div className="font-display font-bold text-base tracking-tight text-[#20263A] dark:text-white whitespace-nowrap truncate">
-                  UZ Messenger
+        {/* Top Telegram Drawer Header / Mini Rail Toggle */}
+        <div className="relative z-10 flex-1 flex flex-col min-h-0">
+          {isMini ? (
+            <div className="p-2.5 flex flex-col items-center gap-2 border-b border-[#DCE2EF] dark:border-white/[0.06]">
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title="Yon menyuni ochish"
+                className="w-11 h-11 rounded-xl flex items-center justify-center text-[#525D78] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] dark:hover:text-white transition-colors cursor-pointer"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            </div>
+          ) : (
+            <div className="relative overflow-hidden border-b border-[#DCE2EF] dark:border-white/[0.07]">
+              <RegionalBackdrop
+                region={effectiveRegion}
+                theme={theme}
+                variant="sidebar"
+                className="absolute inset-0 w-full h-full opacity-55 dark:opacity-75"
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 bg-gradient-to-b from-[#ECEFF7]/40 via-[#ECEFF7]/80 to-[#ECEFF7] dark:from-[#0e0e26]/35 dark:via-[#0e0e26]/80 dark:to-[#0e0e26]"
+              />
+              <div className="relative z-10 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    title="Profil rasmini koʻrish va almashtirish"
+                    onClick={() => {
+                      onOpenAvatarEditor?.();
+                      if (isMobileDrawer) onCloseMobile();
+                    }}
+                    className="relative group shrink-0 cursor-pointer rounded-full"
+                  >
+                    <Avatar
+                      src={user.avatarUrl}
+                      name={user.displayName}
+                      size="md"
+                      isOnline={true}
+                    />
+                    <span className="absolute inset-0 rounded-full bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                      <Camera className="w-4 h-4 text-white" />
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={onToggleTheme}
+                      title={theme === 'dark' ? t.lightMode : t.darkMode}
+                      className="p-2 rounded-xl bg-white/75 dark:bg-white/[0.08] border border-[#DCE2EF] dark:border-white/10 text-[#20263A] dark:text-slate-200 hover:bg-white dark:hover:bg-white/15 transition-colors cursor-pointer"
+                    >
+                      {theme === 'dark' ? (
+                        <Sun className="w-4 h-4 text-amber-300" />
+                      ) : (
+                        <Moon className="w-4 h-4 text-[#5578FF]" />
+                      )}
+                    </button>
+                    {isMobileDrawer ? (
+                      <button
+                        type="button"
+                        onClick={onCloseMobile}
+                        aria-label="Menyuni yopish"
+                        className="p-2 rounded-xl bg-white/75 dark:bg-white/[0.08] border border-[#DCE2EF] dark:border-white/10 text-[#20263A] dark:text-slate-200 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onToggleCollapse}
+                        title="Panelni yigʻish"
+                        className="p-2 rounded-xl bg-white/75 dark:bg-white/[0.08] border border-[#DCE2EF] dark:border-white/10 text-[#20263A] dark:text-slate-200 hover:bg-white dark:hover:bg-white/15 cursor-pointer"
+                      >
+                        <PanelLeftClose className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              )}
-            </div>
 
-            <div className={`flex items-center ${isMini ? 'flex-col gap-1.5' : 'gap-1'}`}>
-              <button
-                type="button"
-                onClick={onOpenGlobalSearch}
-                title={t.globalSearch}
-                className="p-2 rounded-lg text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] dark:hover:text-white transition-colors cursor-pointer shrink-0"
-              >
-                <Search className="w-4 h-4" />
-              </button>
+                <div className="flex items-end justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectNav('settings');
+                      if (isMobileDrawer) onCloseMobile();
+                    }}
+                    className="min-w-0 text-left cursor-pointer"
+                  >
+                    <div className="font-display font-bold text-sm text-[#20263A] dark:text-white truncate">
+                      {user.displayName}
+                    </div>
+                    <div className="text-xs text-[#737D94] dark:text-slate-300 truncate">
+                      @{user.username || user.email.split('@')[0]}
+                    </div>
+                  </button>
 
-              <button
-                type="button"
-                onClick={onToggleTheme}
-                title={theme === 'dark' ? t.lightMode : t.darkMode}
-                className="p-2 rounded-lg text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] dark:hover:text-white transition-colors cursor-pointer shrink-0"
-              >
-                {theme === 'dark' ? (
-                  <Sun className="w-4 h-4 text-amber-300" />
-                ) : (
-                  <Moon className="w-4 h-4 text-[#5578FF]" />
-                )}
-              </button>
-
-              {isMobileDrawer ? (
-                <button
-                  type="button"
-                  onClick={onCloseMobile}
-                  title="Yopish"
-                  className="p-2 rounded-lg text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onToggleCollapse}
-                  title={isMini ? 'Yon panelni ochish' : 'Yon panelni yigʻish'}
-                  className="p-2 rounded-lg text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] dark:hover:text-white transition-colors cursor-pointer shrink-0"
-                >
-                  {isMini ? (
-                    <PanelLeftOpen className="w-4 h-4" />
-                  ) : (
-                    <PanelLeftClose className="w-4 h-4" />
+                  {onOpenRegionSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenRegionSettings();
+                        if (isMobileDrawer) onCloseMobile();
+                      }}
+                      title="Hududiy fonni oʻzgartirish"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/80 dark:bg-white/[0.08] border border-[#DCE2EF] dark:border-white/10 text-[10px] font-medium text-[#20263A] dark:text-slate-200 hover:border-[#5578FF]/50 transition-colors cursor-pointer shrink-0"
+                    >
+                      <MapPin className="w-3 h-3 text-[#5578FF] shrink-0" />
+                      <span className="truncate max-w-[90px]">{regionSpec.name}</span>
+                    </button>
                   )}
-                </button>
-              )}
+                </div>
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Navigation Links */}
-          <nav className="flex flex-col gap-1">
+          {/* Main Telegram Navigation Items */}
+          <nav className={`flex-1 overflow-y-auto ${isMini ? 'p-2 space-y-1.5' : 'p-2.5 space-y-0.5'}`}>
+            {/* Saved Messages & New Chat Quick Actions in Telegram Drawer */}
+            {onOpenSavedMessages && (
+              <button
+                type="button"
+                title={isMini ? 'Saqlangan xabarlar' : undefined}
+                onClick={() => {
+                  onOpenSavedMessages();
+                  if (isMobileDrawer) onCloseMobile();
+                }}
+                className={`w-full flex items-center ${
+                  isMini ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2.5'
+                } rounded-xl text-sm font-medium text-[#525D78] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/[0.06] hover:text-[#20263A] dark:hover:text-white transition-colors cursor-pointer whitespace-nowrap`}
+              >
+                <Bookmark className="w-[18px] h-[18px] text-[#5578FF] dark:text-sky-400 shrink-0" />
+                {!isMini && <span>Saqlangan xabarlar</span>}
+              </button>
+            )}
+
+            {onOpenNewChat && (
+              <button
+                type="button"
+                title={isMini ? t.newChat : undefined}
+                onClick={() => {
+                  onOpenNewChat();
+                  if (isMobileDrawer) onCloseMobile();
+                }}
+                className={`w-full flex items-center ${
+                  isMini ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2.5'
+                } rounded-xl text-sm font-medium text-[#525D78] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/[0.06] hover:text-[#20263A] dark:hover:text-white transition-colors cursor-pointer whitespace-nowrap`}
+              >
+                <UserPlus className="w-[18px] h-[18px] text-[#5578FF] dark:text-indigo-400 shrink-0" />
+                {!isMini && <span>{t.newChat} / Guruh</span>}
+              </button>
+            )}
+
+            <div className="my-1.5 border-t border-[#DCE2EF] dark:border-white/[0.06]" />
+
             {navItems.map((item) => {
               const active = activeNav === item.id;
               return (
@@ -200,8 +293,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                     onSelectNav(item.id);
                     if (isMobileDrawer) onCloseMobile();
                   }}
-                  className={`relative flex items-center ${
-                    isMini ? 'justify-center px-2 py-2.5' : 'justify-between px-3.5 py-2.5'
+                  className={`relative w-full flex items-center ${
+                    isMini ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
                   } gap-3 rounded-xl text-sm font-medium transition-all whitespace-nowrap cursor-pointer ${
                     active
                       ? 'neon-gradient text-white'
@@ -224,7 +317,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                   )}
 
                   {isMini && item.badge !== undefined && item.badge > 0 && (
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#5578FF] ring-2 ring-[#ECEFF7] dark:ring-[#0e0e26]" />
+                    <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#5578FF] text-white font-mono-num text-[10px] font-bold flex items-center justify-center">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
                   )}
                 </button>
               );
@@ -232,93 +327,73 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           </nav>
         </div>
 
-        {/* Bottom Heritage Artwork + User Profile Footer */}
-        <div className="flex flex-col justify-end relative mt-auto">
-          {!isMini && (
-            <div className="relative h-32 overflow-hidden group">
-              <RegionalBackdrop
-                region={effectiveRegion}
-                theme={theme}
-                variant="sidebar"
-                className="w-full h-full"
-              />
-              {onOpenRegionSettings && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenRegionSettings();
-                    if (isMobileDrawer) onCloseMobile();
-                  }}
-                  title="Hududiy fonni oʻzgartirish"
-                  className="absolute bottom-2 left-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#131331]/80 backdrop-blur-md border border-[#DCE2EF] dark:border-white/10 text-[10px] font-semibold text-[#20263A] dark:text-slate-200 hover:border-[#5578FF]/50 transition-colors cursor-pointer"
-                >
-                  <MapPin className="w-3 h-3 text-[#5578FF] dark:text-indigo-400 shrink-0" />
-                  <span className="truncate max-w-[165px]">{regionSpec.name}</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          <div
-            className={`${
-              isMini ? 'p-2.5' : 'p-4 pt-2'
-            } space-y-2.5 relative z-10 bg-gradient-to-t from-[#ECEFF7] via-[#ECEFF7]/95 to-transparent dark:from-[#0e0e26] dark:via-[#0e0e26]/95`}
-          >
-            <div
-              className={`w-full flex items-center ${
-                isMini ? 'justify-center p-1.5' : 'gap-3 p-2'
-              } rounded-xl hover:bg-[#E4E9F5] dark:hover:bg-white/[0.06] transition-colors`}
-            >
+        {/* Bottom Utility Actions */}
+        <div className={`${isMini ? 'p-2.5 space-y-2' : 'p-3 space-y-2'} border-t border-[#DCE2EF] dark:border-white/[0.06] relative z-10`}>
+          {isMini ? (
+            <>
+              <button
+                type="button"
+                onClick={onOpenGlobalSearch}
+                title={t.globalSearch}
+                className="w-full p-2.5 rounded-xl flex items-center justify-center text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <Search className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                title={theme === 'dark' ? t.lightMode : t.darkMode}
+                className="w-full p-2.5 rounded-xl flex items-center justify-center text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-[18px] h-[18px] text-amber-300" />
+                ) : (
+                  <Moon className="w-[18px] h-[18px] text-[#5578FF]" />
+                )}
+              </button>
               <button
                 type="button"
                 title="Profil rasmini koʻrish va almashtirish"
-                onClick={() => {
-                  onOpenAvatarEditor?.();
-                  if (isMobileDrawer) onCloseMobile();
-                }}
-                className="relative group shrink-0 cursor-pointer rounded-full"
+                onClick={() => onOpenAvatarEditor?.()}
+                className="w-full flex items-center justify-center py-1 cursor-pointer"
               >
-                <Avatar
-                  src={user.avatarUrl}
-                  name={user.displayName}
-                  size="sm"
-                  isOnline={true}
-                />
-                <span className="absolute inset-0 rounded-full bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                  <Camera className="w-3.5 h-3.5 text-white" />
+                <Avatar src={user.avatarUrl} name={user.displayName} size="sm" isOnline={true} />
+              </button>
+              <button
+                type="button"
+                title={t.signOut}
+                onClick={onSignOut}
+                className="w-full p-2.5 rounded-xl flex items-center justify-center text-[#737D94] dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-[18px] h-[18px]" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onOpenGlobalSearch}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/80 dark:bg-white/[0.04] border border-[#DCE2EF] dark:border-white/[0.07] text-xs font-medium text-[#20263A] dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <Search className="w-3.5 h-3.5 text-[#5578FF]" />
+                  <span>{t.globalSearch}</span>
                 </span>
               </button>
-              {!isMini && (
+
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] text-[#737D94] dark:text-slate-400">
+                <span>UzMessenger Web</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    onSelectNav('settings');
-                    if (isMobileDrawer) onCloseMobile();
-                  }}
-                  className="min-w-0 flex-1 text-left cursor-pointer"
+                  onClick={onSignOut}
+                  className="inline-flex items-center gap-1 text-rose-500 hover:underline font-medium cursor-pointer"
                 >
-                  <div className="text-sm font-semibold text-[#20263A] dark:text-white truncate">
-                    {user.displayName}
-                  </div>
-                  <div className="text-xs text-[#737D94] dark:text-slate-400 truncate">
-                    @{user.username || user.email.split('@')[0]}
-                  </div>
+                  <LogOut className="w-3 h-3" />
+                  <span>{t.signOut}</span>
                 </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              title={isMini ? t.signOut : undefined}
-              onClick={onSignOut}
-              className={`w-full flex items-center justify-center gap-2 ${
-                isMini ? 'p-2.5' : 'py-2 px-3'
-              } rounded-xl bg-white/75 dark:bg-transparent border border-[#DCE2EF] dark:border-white/10 text-xs font-medium text-[#20263A] dark:text-slate-300 hover:bg-white dark:hover:bg-white/[0.06] hover:text-rose-600 dark:hover:text-rose-300 transition-colors cursor-pointer`}
-            >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
-              {!isMini && <span>{t.signOut}</span>}
-            </button>
-          </div>
+              </div>
+            </>
+          )}
         </div>
       </div>
     );
@@ -326,23 +401,23 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
   return (
     <>
-      {/* Desktop Collapsible Rail */}
+      {/* Desktop Telegram Rail / Drawer */}
       <aside
         className={`hidden md:flex flex-col shrink-0 bg-[#ECEFF7] dark:bg-[#0e0e26] border-r border-[#DCE2EF] dark:border-white/[0.07] transition-all duration-200 ${
-          collapsed ? 'w-[76px]' : 'w-[244px]'
+          collapsed ? 'w-[68px]' : 'w-[264px]'
         }`}
       >
         {sidebarContent(false)}
       </aside>
 
-      {/* Mobile Slide-Over Drawer */}
+      {/* Mobile Slide-Over Telegram Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 md:hidden flex">
           <div
             onClick={onCloseMobile}
-            className="fixed inset-0 bg-[#20263A]/40 dark:bg-black/60 backdrop-blur-xs"
+            className="fixed inset-0 bg-[#20263A]/45 dark:bg-black/65 backdrop-blur-xs"
           />
-          <aside className="relative z-10 w-[264px] max-w-[82vw] h-full bg-[#ECEFF7] dark:bg-[#0e0e26] border-r border-[#DCE2EF] dark:border-white/[0.07] shadow-2xl">
+          <aside className="relative z-10 w-[276px] max-w-[84vw] h-full bg-[#ECEFF7] dark:bg-[#0e0e26] border-r border-[#DCE2EF] dark:border-white/[0.07] shadow-2xl">
             {sidebarContent(true)}
           </aside>
         </div>

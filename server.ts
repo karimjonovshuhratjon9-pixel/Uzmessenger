@@ -44,6 +44,7 @@ import {
   notes,
   oneTimePrekeys,
   outboxEvents,
+  pollVotes,
   reports,
   supportTickets,
   systemSettings,
@@ -105,6 +106,7 @@ function extractLocalUploadFilename(rawUrl: string | null | undefined): string |
 
 function sanitizeUser(u: DbUser) {
   const {
+    passwordHash: _pw,
     twoFactorHash: _a,
     adminPasswordHash: _b,
     adminMfaSecret: _c,
@@ -824,6 +826,220 @@ app.post('/api/auth/email/logout', async (req, res) => {
     console.error('Logout email session error:', error);
     clearEmailRefreshCookie(res);
     return res.json({ ok: true });
+  }
+});
+
+// 3c. Password Registration & Login (scrypt-hashed in PostgreSQL)
+async function issueUserAppSession(params: {
+  req: express.Request;
+  res: express.Response;
+  user: DbUser;
+  deviceName: string;
+  auditAction: string;
+  auditDetails: string;
+}) {
+  const { req, res, user: dbUser, deviceName, auditAction, auditDetails } = params;
+  await initializeRealUserWorkspace(dbUser.id);
+
+  const sessionId = crypto.randomUUID();
+  const rawRefreshToken = crypto.randomBytes(32).toString('hex');
+  const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+  await db.insert(emailAuthSessions).values({
+    userId: dbUser.id,
+    sessionId,
+    refreshTokenHash: hashSecretToken(rawRefreshToken),
+    deviceName,
+    ipAddress: req.ip || 'unknown',
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 200),
+    expiresAt: refreshExpiresAt,
+  });
+
+  const existingDevice = await db
+    .select()
+    .from(devices)
+    .where(
+      and(
+        eq(devices.userId, dbUser.id),
+        eq(devices.deviceName, deviceName),
+        eq(devices.isRevoked, false),
+      ),
+    )
+    .limit(1);
+
+  if (existingDevice.length === 0) {
+    const [createdDevice] = await db
+      .insert(devices)
+      .values({
+        userId: dbUser.id,
+        deviceName,
+        platform: 'web',
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 200),
+        ipAddress: req.ip || 'unknown',
+      })
+      .returning();
+
+    if (dbUser.loginAlertsEnabled) {
+      await db.insert(auditLogs).values({
+        actorId: dbUser.id,
+        action: auditAction,
+        targetType: 'device',
+        targetId: String(createdDevice.id),
+        details: auditDetails,
+        ipAddress: req.ip,
+      });
+    }
+  } else {
+    await db
+      .update(devices)
+      .set({ lastActiveAt: new Date() })
+      .where(eq(devices.id, existingDevice[0].id));
+  }
+
+  const [freshUser] = await db
+    .update(users)
+    .set({ isOnline: true, lastSeenAt: new Date() })
+    .where(eq(users.id, dbUser.id))
+    .returning();
+
+  const accessToken = signEmailAccessToken(
+    {
+      sub: freshUser.id,
+      uid: freshUser.uid,
+      email: freshUser.email,
+      sid: sessionId,
+    },
+    900,
+  );
+
+  setEmailRefreshCookie(res, rawRefreshToken);
+  return { accessToken, expiresInSec: 900, user: sanitizeUser(freshUser) };
+}
+
+app.post('/api/auth/password/register', emailVerifyLimiter, async (req, res) => {
+  try {
+    const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+    const displayName = String(req.body?.displayName || '').trim().slice(0, 80);
+    const rawUsername = String(req.body?.username || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const cleanDeviceName = String(req.body?.deviceName || 'Web Brauzer').slice(0, 80);
+
+    if (!rawEmail || rawEmail.length > 254 || !EMAIL_REGEX.test(rawEmail)) {
+      return res.status(400).json({ error: 'Toʻgʻri email manzilini kiriting' });
+    }
+    if (displayName.length < 2) {
+      return res.status(400).json({ error: 'Ism kamida 2 ta belgidan iborat boʻlishi kerak' });
+    }
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: 'Parol kamida 8 ta belgidan iborat boʻlishi kerak' });
+    }
+
+    const existingEmail = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(sql`LOWER(${users.email}) = ${rawEmail}`)
+      .limit(1);
+
+    if (existingEmail.length > 0) {
+      return res.status(409).json({
+        error: 'Ushbu email allaqachon roʻyxatdan oʻtgan. Kirish boʻlimidan foydalaning',
+      });
+    }
+
+    const cleanUsername = rawUsername.replace(/[^a-z0-9_]/g, '').slice(0, 28);
+    if (cleanUsername) {
+      if (cleanUsername.length < 3) {
+        return res.status(400).json({
+          error: 'Username kamida 3 ta lotin harfi yoki raqamdan iborat boʻlishi kerak',
+        });
+      }
+      const existingUsername = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.username, cleanUsername))
+        .limit(1);
+      if (existingUsername.length > 0) {
+        return res.status(409).json({ error: 'Bu username band, boshqasini tanlang' });
+      }
+    }
+
+    const digest = crypto.createHash('sha256').update(rawEmail).digest('hex');
+    const finalUsername =
+      cleanUsername ||
+      `${(rawEmail.split('@')[0] || 'uzuser').toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 18) || 'uzuser'}_${digest.slice(0, 5)}`;
+
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid: `pw_${digest.slice(0, 24)}`,
+        email: rawEmail,
+        displayName,
+        username: finalUsername,
+        passwordHash: hashPasscode(password),
+        role: 'user',
+        isOnline: true,
+        lastSeenAt: new Date(),
+      })
+      .returning();
+
+    const payload = await issueUserAppSession({
+      req,
+      res,
+      user: created,
+      deviceName: cleanDeviceName,
+      auditAction: 'PASSWORD_REGISTER',
+      auditDetails: `Yangi hisob roʻyxatdan oʻtkazildi: ${cleanDeviceName}`,
+    });
+
+    return res.status(201).json(payload);
+  } catch (error) {
+    console.error('Password register error:', error);
+    return res.status(500).json({ error: 'Roʻyxatdan oʻtishda server xatoligi' });
+  }
+});
+
+app.post('/api/auth/password/login', emailVerifyLimiter, async (req, res) => {
+  try {
+    const identifier = String(req.body?.identifier || '').trim().toLowerCase().replace(/^@/, '');
+    const password = String(req.body?.password || '');
+    const cleanDeviceName = String(req.body?.deviceName || 'Web Brauzer').slice(0, 80);
+
+    if (!identifier || !password) {
+      return res.status(400).json({ error: 'Email/username va parolni kiriting' });
+    }
+
+    const [foundUser] = await db
+      .select()
+      .from(users)
+      .where(
+        or(
+          sql`LOWER(${users.email}) = ${identifier}`,
+          sql`LOWER(${users.username}) = ${identifier}`,
+        ),
+      )
+      .limit(1);
+
+    if (!foundUser || !foundUser.passwordHash || !verifyPasscode(password, foundUser.passwordHash)) {
+      return res.status(401).json({ error: 'Email/username yoki parol notoʻgʻri' });
+    }
+
+    if (foundUser.isSuspended) {
+      return res.status(403).json({ error: 'Hisob vaqtincha bloklangan' });
+    }
+
+    const payload = await issueUserAppSession({
+      req,
+      res,
+      user: foundUser,
+      deviceName: cleanDeviceName,
+      auditAction: 'PASSWORD_LOGIN',
+      auditDetails: `Parol orqali kirish: ${cleanDeviceName}`,
+    });
+
+    return res.json(payload);
+  } catch (error) {
+    console.error('Password login error:', error);
+    return res.status(500).json({ error: 'Kirishda server xatoligi' });
   }
 });
 
@@ -1682,6 +1898,29 @@ app.get('/api/chats', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    const latestMsgIds = Array.from(latestByChat.values()).map((m) => m.id);
+    const latestReceiptRows =
+      latestMsgIds.length > 0
+        ? await db
+            .select({
+              messageId: messageReceipts.messageId,
+              status: messageReceipts.status,
+            })
+            .from(messageReceipts)
+            .where(inArray(messageReceipts.messageId, latestMsgIds))
+        : [];
+
+    const latestStatusMap = new Map<number, 'sent' | 'delivered' | 'read'>();
+    for (const row of latestReceiptRows) {
+      const prev = latestStatusMap.get(row.messageId);
+      if (row.status === 'read') latestStatusMap.set(row.messageId, 'read');
+      else if (row.status === 'delivered' && prev !== 'read') {
+        latestStatusMap.set(row.messageId, 'delivered');
+      } else if (!prev) {
+        latestStatusMap.set(row.messageId, 'sent');
+      }
+    }
+
     const membersByChat = new Map<number, (typeof allMembers)[number][]>();
     for (const mem of allMembers) {
       const list = membersByChat.get(mem.chatId) || [];
@@ -1696,11 +1935,18 @@ app.get('/api/chats', requireAuth, async (req: AuthRequest, res) => {
         chat.type === 'direct' && !isSelfChat
           ? mems.find((m) => m.userId !== me) || null
           : null;
-      const lastMessage = latestByChat.get(chat.chatId) || null;
+      const rawLast = latestByChat.get(chat.chatId) || null;
+      const lastMessage = rawLast
+        ? {
+            ...rawLast,
+            deliveryStatus: latestStatusMap.get(rawLast.id) || 'sent',
+          }
+        : null;
 
       return {
         id: chat.chatId,
         type: chat.type,
+        isSelfChat,
         title: isSelfChat
           ? 'Saqlangan xabarlar'
           : chat.type === 'direct'
@@ -2074,6 +2320,74 @@ app.patch('/api/chats/:id/member', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
+app.post('/api/chats/:id/leave', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const chatId = Number(req.params.id);
+    if (!Number.isInteger(chatId) || chatId <= 0) {
+      return res.status(400).json({ error: 'Notoʻgʻri chat ID' });
+    }
+    const me = req.dbUser!.id;
+    const [chat] = await db.select().from(chats).where(eq(chats.id, chatId)).limit(1);
+    if (!chat) return res.status(404).json({ error: 'Chat topilmadi' });
+    if (chat.type === 'direct') {
+      return res.status(400).json({ error: 'Shaxsiy chatdan chiqib boʻlmaydi, uni arxivlashingiz mumkin' });
+    }
+    const [mem] = await db
+      .select()
+      .from(chatMembers)
+      .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.userId, me)))
+      .limit(1);
+    if (!mem) return res.status(403).json({ error: 'Siz ushbu chat aʼzosi emassiz' });
+    if (mem.role === 'owner') {
+      return res.status(400).json({ error: 'Chat egasi avval boshqaruvni topshirishi yoki chatni yopishi kerak' });
+    }
+    await db
+      .delete(chatMembers)
+      .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.userId, me)));
+    await broadcastToChat(chatId, 'chat:updated', { chatId });
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('Leave chat failed:', error);
+    return res.status(500).json({ error: 'Chatdan chiqishda xatolik' });
+  }
+});
+
+app.post('/api/chats/:id/clear', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const chatId = Number(req.params.id);
+    if (!Number.isInteger(chatId) || chatId <= 0) {
+      return res.status(400).json({ error: 'Notoʻgʻri chat ID' });
+    }
+    const me = req.dbUser!.id;
+    const [mem] = await db
+      .select()
+      .from(chatMembers)
+      .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.userId, me)))
+      .limit(1);
+    if (!mem || mem.isBanned) return res.status(403).json({ error: 'Ruxsat yoʻq' });
+
+    const chatMsgs = await db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(eq(messages.chatId, chatId));
+
+    if (chatMsgs.length > 0) {
+      await db
+        .insert(hiddenMessages)
+        .values(chatMsgs.map((m) => ({ messageId: m.id, userId: me })))
+        .onConflictDoNothing();
+    }
+    await db
+      .update(chatMembers)
+      .set({ unreadCount: 0 })
+      .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.userId, me)));
+    return res.json({ ok: true, cleared: chatMsgs.length });
+  } catch (error) {
+    console.error('Clear chat history failed:', error);
+    return res.status(500).json({ error: 'Chat tarixini tozalashda xatolik' });
+  }
+});
+
 app.get('/api/chats/:id/members', requireAuth, async (req: AuthRequest, res) => {
   try {
     const chatId = Number(req.params.id);
@@ -2187,6 +2501,44 @@ app.post('/api/chats/:id/members', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
+function buildPollSummary(
+  rawBody: string,
+  votes: Array<{ userId: number; optionIndex: number }>,
+  viewerId: number,
+) {
+  try {
+    const parsed = JSON.parse(rawBody);
+    const optionsList: string[] = Array.isArray(parsed?.options)
+      ? parsed.options.map((o: any) => String(o)).slice(0, 10)
+      : [];
+    if (!parsed?.question || optionsList.length < 2) return null;
+
+    const uniqueVoters = new Set(votes.map((v) => v.userId));
+    const totalVotes = uniqueVoters.size;
+    const myVotes = votes.filter((v) => v.userId === viewerId).map((v) => v.optionIndex);
+
+    const options = optionsList.map((text, idx) => {
+      const count = votes.filter((v) => v.optionIndex === idx).length;
+      const percentage = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+      return { text, count, percentage };
+    });
+
+    return {
+      question: String(parsed.question),
+      options,
+      allowsMultiple: Boolean(parsed.allowsMultiple),
+      isAnonymous: parsed.isAnonymous !== false,
+      isQuiz: Boolean(parsed.isQuiz),
+      correctOptionIndex:
+        typeof parsed.correctOptionIndex === 'number' ? parsed.correctOptionIndex : null,
+      totalVotes,
+      myVotes,
+    };
+  } catch {
+    return null;
+  }
+}
+
 // 10. Messages Engine (Cursor Pagination, Hidden-for-me, Scheduled, Reactions, Comments)
 async function hydrateMessages(
   chatId: number,
@@ -2259,8 +2611,9 @@ async function hydrateMessages(
   }
 
   const msgIds = rows.map((r) => r.id);
+  const pollMsgIds = rows.filter((r) => r.kind === 'poll').map((r) => r.id);
 
-  const [reactionsRows, receiptRows, commentCounts] = await Promise.all([
+  const [reactionsRows, receiptRows, commentCounts, pollVoteRows] = await Promise.all([
     db
       .select({
         messageId: messageReactions.messageId,
@@ -2285,6 +2638,16 @@ async function hydrateMessages(
       .from(channelComments)
       .where(inArray(channelComments.messageId, msgIds))
       .groupBy(channelComments.messageId),
+    pollMsgIds.length > 0
+      ? db
+          .select({
+            messageId: pollVotes.messageId,
+            userId: pollVotes.userId,
+            optionIndex: pollVotes.optionIndex,
+          })
+          .from(pollVotes)
+          .where(inArray(pollVotes.messageId, pollMsgIds))
+      : Promise.resolve([] as Array<{ messageId: number; userId: number; optionIndex: number }>),
   ]);
 
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -2312,6 +2675,14 @@ async function hydrateMessages(
         : 'sent';
 
     const replyTarget = m.replyToId ? byId.get(m.replyToId) : null;
+    const poll =
+      m.kind === 'poll' && !m.isDeleted
+        ? buildPollSummary(
+            m.body,
+            pollVoteRows.filter((v) => v.messageId === m.id),
+            viewerId,
+          )
+        : null;
 
     return {
       ...m,
@@ -2319,6 +2690,7 @@ async function hydrateMessages(
       mediaUrl: m.isDeleted ? null : signStoredMediaUrl(m.mediaUrl),
       senderAvatar: signStoredMediaUrl(m.senderAvatar),
       reactions,
+      poll,
       deliveryStatus,
       commentsCount: commentMap.get(m.id) || 0,
       replyTo: replyTarget
@@ -2456,13 +2828,60 @@ app.post('/api/chats/:id/messages', requireAuth, async (req: AuthRequest, res) =
       }
     }
 
-    const cleanBody = String(body || '').trim();
+    let cleanBody = String(body || '').trim();
     if (!cleanBody && !mediaUrl) {
       return res.status(400).json({ error: 'Boʻsh xabar yuborib boʻlmaydi' });
     }
 
-    const validKinds = ['text', 'image', 'video', 'audio', 'voice', 'document', 'contact'];
+    const validKinds = [
+      'text',
+      'image',
+      'video',
+      'audio',
+      'voice',
+      'document',
+      'contact',
+      'poll',
+      'sticker',
+    ];
     const safeKind = validKinds.includes(kind) ? kind : 'text';
+
+    if (safeKind === 'poll') {
+      let parsedPoll: any;
+      try {
+        parsedPoll = JSON.parse(cleanBody);
+      } catch {
+        return res.status(400).json({ error: 'Soʻrovnoma maʼlumotlari notoʻgʻri' });
+      }
+      const question = String(parsedPoll?.question || '').trim().slice(0, 255);
+      const options = Array.isArray(parsedPoll?.options)
+        ? parsedPoll.options
+            .map((o: any) => String(o || '').trim().slice(0, 100))
+            .filter(Boolean)
+            .slice(0, 10)
+        : [];
+      if (!question || options.length < 2) {
+        return res
+          .status(400)
+          .json({ error: 'Soʻrovnoma savoli va kamida 2 ta variant boʻlishi kerak' });
+      }
+      const isQuiz = Boolean(parsedPoll?.isQuiz);
+      const correctOptionIndex =
+        isQuiz &&
+        typeof parsedPoll?.correctOptionIndex === 'number' &&
+        parsedPoll.correctOptionIndex >= 0 &&
+        parsedPoll.correctOptionIndex < options.length
+          ? parsedPoll.correctOptionIndex
+          : null;
+      cleanBody = JSON.stringify({
+        question,
+        options,
+        allowsMultiple: isQuiz ? false : Boolean(parsedPoll?.allowsMultiple),
+        isAnonymous: parsedPoll?.isAnonymous !== false,
+        isQuiz,
+        correctOptionIndex,
+      });
+    }
 
     // Strip query signing when storing raw URL if signed media URL was submitted
     let storedMediaUrl = typeof mediaUrl === 'string' ? mediaUrl : null;
@@ -2767,6 +3186,137 @@ app.post('/api/messages/:id/react', requireAuth, async (req: AuthRequest, res) =
   } catch (error) {
     console.error('React failed:', error);
     res.status(500).json({ error: 'Reaksiya bildirishda xatolik' });
+  }
+});
+
+app.post('/api/messages/:id/vote', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const msgId = Number(req.params.id);
+    if (!Number.isInteger(msgId) || msgId <= 0) {
+      return res.status(400).json({ error: 'Notoʻgʻri xabar ID' });
+    }
+    const me = req.dbUser!.id;
+    const optionIndex = Number(req.body?.optionIndex);
+
+    const [msg] = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, msgId))
+      .limit(1);
+    if (!msg || msg.isDeleted || msg.kind !== 'poll') {
+      return res.status(404).json({ error: 'Soʻrovnoma topilmadi' });
+    }
+
+    const [mem] = await db
+      .select()
+      .from(chatMembers)
+      .where(and(eq(chatMembers.chatId, msg.chatId), eq(chatMembers.userId, me)))
+      .limit(1);
+    if (!mem || mem.isBanned) {
+      return res.status(403).json({ error: 'Ovoz berishga ruxsat yoʻq' });
+    }
+
+    const initialPoll = buildPollSummary(msg.body, [], me);
+    if (!initialPoll || !Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= initialPoll.options.length) {
+      return res.status(400).json({ error: 'Notoʻgʻri variant tanlandi' });
+    }
+
+    const existingVotes = await db
+      .select()
+      .from(pollVotes)
+      .where(and(eq(pollVotes.messageId, msgId), eq(pollVotes.userId, me)));
+
+    if (initialPoll.allowsMultiple) {
+      const alreadySame = existingVotes.find((v) => v.optionIndex === optionIndex);
+      if (alreadySame) {
+        await db.delete(pollVotes).where(eq(pollVotes.id, alreadySame.id));
+      } else {
+        await db
+          .insert(pollVotes)
+          .values({ messageId: msgId, userId: me, optionIndex })
+          .onConflictDoNothing();
+      }
+    } else {
+      const alreadySame = existingVotes.find((v) => v.optionIndex === optionIndex);
+      if (alreadySame) {
+        if (!initialPoll.isQuiz) {
+          await db
+            .delete(pollVotes)
+            .where(and(eq(pollVotes.messageId, msgId), eq(pollVotes.userId, me)));
+        }
+      } else {
+        if (initialPoll.isQuiz && existingVotes.length > 0) {
+          return res.status(400).json({ error: 'Viktorina javobini oʻzgartirib boʻlmaydi' });
+        }
+        await db
+          .delete(pollVotes)
+          .where(and(eq(pollVotes.messageId, msgId), eq(pollVotes.userId, me)));
+        await db.insert(pollVotes).values({ messageId: msgId, userId: me, optionIndex });
+      }
+    }
+
+    const allVotes = await db
+      .select({ userId: pollVotes.userId, optionIndex: pollVotes.optionIndex })
+      .from(pollVotes)
+      .where(eq(pollVotes.messageId, msgId));
+
+    const summary = buildPollSummary(msg.body, allVotes, me);
+    if (summary) {
+      await broadcastToChat(msg.chatId, 'message:poll', {
+        messageId: msgId,
+        chatId: msg.chatId,
+        options: summary.options,
+        totalVotes: summary.totalVotes,
+      });
+    }
+    return res.json({ poll: summary });
+  } catch (error) {
+    console.error('Poll vote failed:', error);
+    return res.status(500).json({ error: 'Ovoz berishda xatolik' });
+  }
+});
+
+app.post('/api/messages/:id/publish-now', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const msgId = Number(req.params.id);
+    if (!Number.isInteger(msgId) || msgId <= 0) {
+      return res.status(400).json({ error: 'Notoʻgʻri xabar ID' });
+    }
+    const me = req.dbUser!.id;
+    const [existing] = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, msgId))
+      .limit(1);
+    if (!existing) return res.status(404).json({ error: 'Xabar topilmadi' });
+    if (existing.senderId !== me) {
+      return res.status(403).json({ error: 'Faqat oʻz xabaringizni darhol yuborishingiz mumkin' });
+    }
+    if (!existing.isScheduledPending) {
+      return res.status(400).json({ error: 'Bu xabar allaqachon yuborilgan' });
+    }
+
+    const now = new Date();
+    await db
+      .update(messages)
+      .set({ isScheduledPending: false, scheduledAt: null, createdAt: now, updatedAt: now })
+      .where(eq(messages.id, msgId));
+
+    await db.update(chats).set({ updatedAt: now }).where(eq(chats.id, existing.chatId));
+    await db
+      .update(chatMembers)
+      .set({ unreadCount: sql`${chatMembers.unreadCount} + 1` })
+      .where(and(eq(chatMembers.chatId, existing.chatId), ne(chatMembers.userId, me)));
+
+    const { items } = await hydrateMessages(existing.chatId, me, { limit: 20 });
+    const hydrated = items.find((m) => m.id === msgId);
+    if (hydrated) {
+      await broadcastToChat(existing.chatId, 'message:new', hydrated);
+    }
+    return res.json({ message: hydrated });
+  } catch (error) {
+    console.error('Publish scheduled failed:', error);
+    return res.status(500).json({ error: 'Rejalashtirilgan xabarni yuborishda xatolik' });
   }
 });
 

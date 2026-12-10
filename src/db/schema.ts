@@ -41,6 +41,7 @@ export const users = pgTable(
     preferredLang: text('preferred_lang').default('uz').notNull(),
     theme: text('theme').default('dark').notNull(),
     isSuspended: boolean('is_suspended').default(false).notNull(),
+    passwordHash: text('password_hash'),
     adminPasswordHash: text('admin_password_hash'),
     adminMfaSecret: text('admin_mfa_secret'),
     adminMfaEnabled: boolean('admin_mfa_enabled').default(false).notNull(),
@@ -306,6 +307,29 @@ export const messageReactions = pgTable(
   ],
 );
 
+export const pollVotes = pgTable(
+  'poll_votes',
+  {
+    id: serial('id').primaryKey(),
+    messageId: integer('message_id')
+      .references(() => messages.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    optionIndex: integer('option_index').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('poll_votes_msg_user_opt_uq').on(
+      table.messageId,
+      table.userId,
+      table.optionIndex,
+    ),
+    index('poll_votes_msg_idx').on(table.messageId),
+  ],
+);
+
 export const calls = pgTable(
   'calls',
   {
@@ -529,6 +553,7 @@ export const messagesRelations = relations(messages, ({ one, many }) => ({
   reactions: many(messageReactions),
   receipts: many(messageReceipts),
   comments: many(channelComments),
+  pollVotes: many(pollVotes),
 }));
 
 export const messageReactionsRelations = relations(messageReactions, ({ one }) => ({

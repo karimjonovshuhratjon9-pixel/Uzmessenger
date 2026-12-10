@@ -116,14 +116,17 @@ export interface ChatSummary {
   folderId: number | null;
   draftText: string;
   memberCount: number;
+  isSelfChat?: boolean;
   peer: ChatPeer | null;
   lastMessage: {
     id: number;
+    senderId?: number | null;
     kind: string;
     body: string;
     mediaName: string | null;
     isDeleted: boolean;
     isEncryptedPayload?: boolean;
+    deliveryStatus?: 'sent' | 'delivered' | 'read';
     createdAt: string;
     senderName: string | null;
   } | null;
@@ -136,6 +139,23 @@ export interface MessageReaction {
   userIds: number[];
 }
 
+export interface PollOptionSummary {
+  text: string;
+  count: number;
+  percentage: number;
+}
+
+export interface PollData {
+  question: string;
+  options: PollOptionSummary[];
+  allowsMultiple: boolean;
+  isAnonymous: boolean;
+  isQuiz: boolean;
+  correctOptionIndex?: number | null;
+  totalVotes: number;
+  myVotes: number[];
+}
+
 export interface MessageItem {
   id: number;
   chatId: number;
@@ -144,7 +164,17 @@ export interface MessageItem {
   replyToId: number | null;
   forwardedFromChatId: number | null;
   topic: string | null;
-  kind: 'text' | 'image' | 'video' | 'audio' | 'voice' | 'document' | 'contact' | 'system';
+  kind:
+    | 'text'
+    | 'image'
+    | 'video'
+    | 'audio'
+    | 'voice'
+    | 'document'
+    | 'contact'
+    | 'poll'
+    | 'sticker'
+    | 'system';
   body: string;
   mediaUrl: string | null;
   mediaMime: string | null;
@@ -166,6 +196,7 @@ export interface MessageItem {
   senderName: string | null;
   senderAvatar: string | null;
   reactions: MessageReaction[];
+  poll?: PollData | null;
   deliveryStatus: 'sent' | 'delivered' | 'read';
   replyTo: {
     id: number;

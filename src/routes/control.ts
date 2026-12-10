@@ -64,6 +64,7 @@ const CONTROL_RT_COOKIE = 'uzm_control_rt';
 
 function sanitizeControlAdmin(u: DbUser) {
   const {
+    passwordHash: _pw,
     twoFactorHash: _a,
     adminPasswordHash: _b,
     adminMfaSecret: _c,

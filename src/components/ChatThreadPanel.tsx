@@ -1,36 +1,50 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  BarChart2,
   BellOff,
+  BellRing,
+  Bookmark,
   Check,
   CheckCheck,
+  CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Copy,
   Edit3,
+  Eraser,
   ExternalLink,
   Eye,
   FileText,
   Forward,
   Hash,
   Image as ImageIcon,
-  Info,
   Lock,
   MessageCircle,
   Mic,
   MoreVertical,
+  PanelRight,
   Paperclip,
+  Pause,
   Phone,
   Pin,
+  Play,
   Reply,
   Search,
   Send,
   ShieldCheck,
   Smile,
   Square,
+  Sticker,
   Trash2,
   User as UserIcon,
   Video,
+  VolumeX,
   X,
+  XCircle,
 } from 'lucide-react';
 import type {
   ChatSummary,
@@ -43,6 +57,7 @@ import type {
 } from '../types/messenger.ts';
 import { useT } from '../i18n/translations.ts';
 import { apiFetch, apiUpload } from '../lib/api.ts';
+import { UZ_STICKERS, parseStickerBody, type UzSticker } from '../data/stickers.ts';
 import { Avatar } from './Avatar.tsx';
 import { AvatarViewerModal } from './AvatarEditorModal.tsx';
 import { RegionalBackdrop } from './RegionalBackdrop.tsx';
@@ -59,6 +74,7 @@ interface ChatThreadPanelProps {
   region?: UzbekistanRegionId;
   loading: boolean;
   density?: 'compact' | 'comfortable';
+  infoOpen?: boolean;
   onBack?: () => void;
   onLoadOlder: () => Promise<void>;
   onSendMessage: (payload: {
@@ -78,6 +94,11 @@ interface ChatThreadPanelProps {
   onDeleteMessage: (id: number, scope: 'me' | 'everyone') => Promise<void>;
   onPinMessage: (id: number) => Promise<void>;
   onReactMessage: (id: number, emoji: string) => Promise<void>;
+  onVotePoll: (id: number, optionIndex: number) => Promise<void>;
+  onPublishScheduled: (id: number) => Promise<void>;
+  onOpenPollCreator: () => void;
+  onClearChatHistory: () => Promise<void>;
+  onToggleMuteChat: () => Promise<void>;
   onForwardMessage: (msg: MessageItem) => void;
   onBulkForward: (msgs: MessageItem[]) => void;
   onOpenComments: (msg: MessageItem) => void;
@@ -89,7 +110,134 @@ interface ChatThreadPanelProps {
   onSaveDraft: (draft: string) => void;
 }
 
-const QUICK_EMOJIS = ['👍', '❤️', '🔥', '🚀', '👏', '😊', '🎉'];
+const QUICK_EMOJIS = ['👍', '❤️', '🔥', '😂', '👏', '🎉', '🙏'];
+const PICKER_EMOJIS = [
+  '😀', '😂', '🥰', '😍', '🤩', '😎', '🤔', '😅',
+  '🙏', '👍', '👎', '👏', '🙌', '🤝', '🔥', '❤️',
+  '💯', '🚀', '✨', '🎉', '🇺🇿', '☕', '📌', '✅',
+];
+
+const WAVE_BARS = [
+  35, 65, 48, 85, 92, 55, 40, 72, 95, 60, 44, 78,
+  88, 52, 36, 68, 90, 74, 46, 82, 62, 42, 70, 45,
+];
+
+const VoicePlayerBubble: React.FC<{
+  src: string;
+  durationSec?: number | null;
+  isOwn: boolean;
+}> = ({ src, durationSec, isOwn }) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [totalSec, setTotalSec] = useState(durationSec || 0);
+  const [speed, setSpeed] = useState<1 | 1.5 | 2>(1);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    const onTime = () => {
+      if (el.duration && Number.isFinite(el.duration)) {
+        setTotalSec(Math.round(el.duration));
+        setProgress(el.currentTime / el.duration);
+      }
+    };
+    const onEnded = () => {
+      setPlaying(false);
+      setProgress(0);
+    };
+    el.addEventListener('timeupdate', onTime);
+    el.addEventListener('ended', onEnded);
+    return () => {
+      el.removeEventListener('timeupdate', onTime);
+      el.removeEventListener('ended', onEnded);
+    };
+  }, [src]);
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      el.playbackRate = speed;
+      el.play().catch(() => {});
+      setPlaying(true);
+    }
+  };
+
+  const cycleSpeed = () => {
+    const next = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
+    setSpeed(next);
+    if (audioRef.current) audioRef.current.playbackRate = next;
+  };
+
+  const fmt = (sec: number) => {
+    const s = Math.max(0, Math.round(sec));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${rem.toString().padStart(2, '0')}`;
+  };
+
+  return (
+    <div className="flex items-center gap-2.5 min-w-[215px] sm:min-w-[250px] py-0.5">
+      <audio ref={audioRef} src={src} preload="metadata" />
+      <button
+        type="button"
+        onClick={togglePlay}
+        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-95 ${
+          isOwn
+            ? 'bg-white text-[#5578FF]'
+            : 'neon-gradient text-white'
+        }`}
+      >
+        {playing ? (
+          <Pause className="w-4 h-4 fill-current" />
+        ) : (
+          <Play className="w-4 h-4 fill-current translate-x-0.5" />
+        )}
+      </button>
+
+      <div className="flex-1 min-w-0 space-y-1">
+        <div className="flex items-end gap-[2px] h-6">
+          {WAVE_BARS.map((h, i) => {
+            const active = i / WAVE_BARS.length <= progress;
+            return (
+              <span
+                key={i}
+                style={{ height: `${h}%` }}
+                className={`w-[3px] rounded-full transition-colors ${
+                  active
+                    ? isOwn
+                      ? 'bg-white'
+                      : 'bg-[#5578FF]'
+                    : isOwn
+                      ? 'bg-white/35'
+                      : 'bg-[#737D94]/35 dark:bg-white/20'
+                }`}
+              />
+            );
+          })}
+        </div>
+        <div className="flex items-center justify-between text-[10px] font-mono-num opacity-85">
+          <span>{fmt(totalSec)}</span>
+          <button
+            type="button"
+            onClick={cycleSpeed}
+            className={`px-1.5 py-0.2 rounded font-semibold cursor-pointer ${
+              isOwn
+                ? 'bg-white/20 text-white'
+                : 'bg-[#5578FF]/15 text-[#5578FF] dark:text-sky-300'
+            }`}
+          >
+            {speed}x
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
   chat,
@@ -103,6 +251,7 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
   region,
   loading,
   density = 'comfortable',
+  infoOpen = false,
   onBack,
   onLoadOlder,
   onSendMessage,
@@ -110,6 +259,11 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
   onDeleteMessage,
   onPinMessage,
   onReactMessage,
+  onVotePoll,
+  onPublishScheduled,
+  onOpenPollCreator,
+  onClearChatHistory,
+  onToggleMuteChat,
   onForwardMessage,
   onBulkForward,
   onOpenComments,
@@ -126,7 +280,11 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
   const [editingMsg, setEditingMsg] = useState<MessageItem | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
+  const [pickerTab, setPickerTab] = useState<'emoji' | 'sticker' | null>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [scheduledDrawerOpen, setScheduledDrawerOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [recording, setRecording] = useState(false);
@@ -134,8 +292,11 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [avatarViewerOpen, setAvatarViewerOpen] = useState(false);
   const [activeMenuMsgId, setActiveMenuMsgId] = useState<number | null>(null);
+  const [highlightMsgId, setHighlightMsgId] = useState<number | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState(0);
+  const [showScrollDown, setShowScrollDown] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
 
-  // Telegram-benchmark features
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<MessageItem | null>(null);
@@ -148,13 +309,16 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
   const [contactsList, setContactsList] = useState<ContactItem[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
+  const cancelRecordRef = useRef(false);
 
   useEffect(() => {
     setText(chat?.draftText || '');
@@ -162,11 +326,17 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
     setEditingMsg(null);
     setSearchOpen(false);
     setSearchQuery('');
+    setSearchMatchIdx(0);
     setActiveMenuMsgId(null);
     setSelectMode(false);
     setSelectedIds([]);
     setActiveTopic('all');
     setTopicInput('');
+    setPickerTab(null);
+    setAttachMenuOpen(false);
+    setHeaderMenuOpen(false);
+    setScheduledDrawerOpen(false);
+    setPinnedIdx(0);
     setErrorBanner(null);
   }, [chat?.id]);
 
@@ -186,6 +356,27 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
     }
   }, [chat?.id, chat?.type, messages.length]);
 
+  // Auto-resize multiline composer textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 130)}px`;
+  }, [text]);
+
+  const jumpToMessage = (messageId: number) => {
+    const el = scrollContainerRef.current?.querySelector(
+      `[data-msg-id="${messageId}"]`,
+    ) as HTMLElement | null;
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightMsgId(messageId);
+      window.setTimeout(() => {
+        setHighlightMsgId((prev) => (prev === messageId ? null : prev));
+      }, 1700);
+    }
+  };
+
   const topics = useMemo(() => {
     const set = new Set<string>();
     for (const m of messages) {
@@ -194,25 +385,48 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
     return Array.from(set);
   }, [messages]);
 
-  const pinnedMsg = useMemo(
-    () => [...messages].reverse().find((m) => m.isPinned && !m.isDeleted) || null,
+  const pinnedMessages = useMemo(
+    () => messages.filter((m) => m.isPinned && !m.isDeleted && !m.isScheduledPending),
     [messages],
   );
 
-  const visibleMessages = useMemo(() => {
-    let list = messages;
+  const scheduledMessages = useMemo(
+    () => messages.filter((m) => m.isScheduledPending && !m.isDeleted),
+    [messages],
+  );
+
+  const regularMessages = useMemo(() => {
+    let list = messages.filter((m) => !m.isScheduledPending);
     if (activeTopic !== 'all') {
       list = list.filter((m) => m.topic === activeTopic);
     }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      list = list.filter((m) => {
-        const displayBody = decryptedBodies[m.id] || m.body;
-        return displayBody.toLowerCase().includes(q);
-      });
-    }
     return list;
-  }, [messages, searchQuery, activeTopic, decryptedBodies]);
+  }, [messages, activeTopic]);
+
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return regularMessages
+      .filter((m) => {
+        const displayBody = decryptedBodies[m.id] || m.body;
+        return displayBody.toLowerCase().includes(q) || (m.mediaName || '').toLowerCase().includes(q);
+      })
+      .map((m) => m.id);
+  }, [regularMessages, searchQuery, decryptedBodies]);
+
+  useEffect(() => {
+    if (searchMatches.length > 0) {
+      const safeIdx = Math.min(searchMatchIdx, searchMatches.length - 1);
+      jumpToMessage(searchMatches[safeIdx]);
+    }
+  }, [searchMatchIdx, searchQuery]);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollDown(distanceFromBottom > 240);
+  };
 
   const handleTextChange = (val: string) => {
     setText(val);
@@ -259,10 +473,27 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
     }
   };
 
+  const handleSendSticker = async (sticker: UzSticker) => {
+    setPickerTab(null);
+    setErrorBanner(null);
+    try {
+      await onSendMessage({
+        kind: 'sticker',
+        body: JSON.stringify(sticker),
+        replyToId: replyTo?.id ?? null,
+        isSilent: silentMode,
+      });
+      setReplyTo(null);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Stiker yuborishda xatolik');
+    }
+  };
+
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setAttachMenuOpen(false);
     setUploading(true);
     setUploadProgress(0);
     setErrorBanner(null);
@@ -289,6 +520,7 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
   };
 
   const openContactShare = async () => {
+    setAttachMenuOpen(false);
     setContactPickerOpen(true);
     const res = await apiFetch<{ contacts: ContactItem[] }>('/api/contacts');
     setContactsList(res.contacts);
@@ -312,11 +544,13 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
       audioChunksRef.current = [];
+      cancelRecordRef.current = false;
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
       recorder.onstop = async () => {
         stream.getTracks().forEach((tr) => tr.stop());
+        if (cancelRecordRef.current) return;
         const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
         if (blob.size > 200) {
           setUploading(true);
@@ -346,10 +580,12 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
       }, 1000);
     } catch (err) {
       console.error('Microphone access denied:', err);
+      setErrorBanner('Mikrofonga ruxsat berilmadi');
     }
   };
 
-  const stopVoiceRecord = () => {
+  const stopVoiceRecord = (discard = false) => {
+    cancelRecordRef.current = discard;
     if (recordTimerRef.current) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
@@ -366,6 +602,14 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
     );
   };
 
+  const applySchedulePreset = (minutesFromNow: number) => {
+    const target = new Date(Date.now() + minutesFromNow * 60_000);
+    const localIso = new Date(target.getTime() - target.getTimezoneOffset() * 60_000)
+      .toISOString()
+      .slice(0, 16);
+    setScheduleTime(localIso);
+  };
+
   if (!chat) {
     return (
       <main className="flex-1 hidden md:flex flex-col items-center justify-center bg-white dark:bg-[#0a0a1e] chat-canvas-pattern p-8 text-center relative overflow-hidden">
@@ -375,16 +619,8 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
           variant="canvas"
           className="absolute inset-0 z-0"
         />
-        <div className="relative z-10 max-w-md p-8 rounded-3xl uz-glass space-y-4">
-          <div className="w-16 h-16 mx-auto rounded-2xl neon-gradient flex items-center justify-center">
-            <Send className="w-7 h-7 text-white -translate-x-0.5" />
-          </div>
-          <h2 className="font-display text-2xl font-bold text-[#20263A] dark:text-white">
-            UzMessenger ish maydoni
-          </h2>
-          <p className="text-sm text-[#737D94] dark:text-slate-400 leading-relaxed">
-            Suhbatni boshlash uchun chap paneldan biror chatni tanlang yoki yangi suhbat, guruh yoʻki kanal yarating.
-          </p>
+        <div className="relative z-10 px-6 py-4 rounded-full uz-glass text-sm font-medium text-[#20263A] dark:text-slate-200">
+          Suhbat boshlash uchun chatni tanlang
         </div>
       </main>
     );
@@ -400,25 +636,41 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
   const formatDateDivider = (iso: string) => {
     const d = new Date(iso);
     const today = new Date();
+    const yesterday = new Date(Date.now() - 86_400_000);
     if (d.toDateString() === today.toDateString()) return 'Bugun';
+    if (d.toDateString() === yesterday.toDateString()) return 'Kecha';
     return d.toLocaleDateString('uz-UZ', { day: 'numeric', month: 'long' });
   };
 
   const subtitle = typingUsers.length > 0
     ? `${typingUsers.join(', ')} ${t.typing}`
-    : chat.type === 'direct'
-      ? chat.peer?.isOnline
-        ? t.online
-        : chat.peer?.lastSeenAt
-          ? `Oxirgi faollik: ${new Date(chat.peer.lastSeenAt).toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' })}`
-          : t.offline
-      : `${chat.memberCount} aʼzo · ${chat.type === 'channel' ? 'Kanal' : 'Guruh'}${chat.slowModeSec > 0 ? ` · Sekin rejim (${chat.slowModeSec}s)` : ''}`;
+    : chat.isSelfChat
+      ? 'Shaxsiy bulut omboringiz'
+      : chat.type === 'direct'
+        ? chat.peer?.isOnline
+          ? t.online
+          : chat.peer?.lastSeenAt
+            ? `oxirgi faollik ${new Date(chat.peer.lastSeenAt).toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' })}`
+            : t.offline
+        : `${chat.memberCount} ${chat.type === 'channel' ? 'obunachi' : 'aʼzo'}${chat.slowModeSec > 0 ? ` · Sekin rejim (${chat.slowModeSec}s)` : ''}`;
 
   const firstUnreadIndex =
-    chat.unreadCount > 0 ? Math.max(0, visibleMessages.length - chat.unreadCount) : -1;
+    chat.unreadCount > 0 ? Math.max(0, regularMessages.length - chat.unreadCount) : -1;
+
+  const activePinned =
+    pinnedMessages.length > 0
+      ? pinnedMessages[pinnedIdx % pinnedMessages.length]
+      : null;
 
   return (
-    <main className="flex-1 flex flex-col h-full bg-white dark:bg-[#0a0a1e] chat-canvas-pattern relative overflow-hidden">
+    <main
+      onClick={() => {
+        if (activeMenuMsgId) setActiveMenuMsgId(null);
+        if (attachMenuOpen) setAttachMenuOpen(false);
+        if (headerMenuOpen) setHeaderMenuOpen(false);
+      }}
+      className="flex-1 flex flex-col h-full bg-white dark:bg-[#0a0a1e] chat-canvas-pattern relative overflow-hidden"
+    >
       <RegionalBackdrop
         region={region || 'standard'}
         theme={theme}
@@ -426,38 +678,49 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
         className="absolute inset-0 z-0"
       />
 
-      {/* Header */}
-      <header className="relative z-20 px-4 md:px-6 py-3.5 bg-white/85 dark:bg-[#111129]/88 backdrop-blur-md border-b border-[#DCE2EF] dark:border-white/[0.07] flex items-center justify-between gap-4">
+      {/* Telegram-style Header */}
+      <header className="relative z-20 px-4 md:px-5 py-2.5 bg-white/90 dark:bg-[#111129]/92 backdrop-blur-md border-b border-[#DCE2EF] dark:border-white/[0.07] flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="md:hidden p-2 -ml-2 rounded-lg text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10"
+              className="md:hidden p-2 -ml-2 rounded-full text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
           )}
-          <Avatar
-            src={chat.avatarUrl}
-            name={chat.title}
-            type={chat.type}
-            isOnline={chat.peer?.isOnline}
-            onClick={() => setAvatarViewerOpen(true)}
-          />
+          {chat.isSelfChat ? (
+            <button
+              type="button"
+              onClick={onOpenChatInfo}
+              className="w-10 h-10 rounded-full neon-gradient text-white flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Bookmark className="w-5 h-5" />
+            </button>
+          ) : (
+            <Avatar
+              src={chat.avatarUrl}
+              name={chat.title}
+              type={chat.type}
+              isOnline={chat.peer?.isOnline}
+              onClick={() => setAvatarViewerOpen(true)}
+            />
+          )}
           <button
             type="button"
             onClick={onOpenChatInfo}
             className="text-left min-w-0 cursor-pointer"
           >
-            <h2 className="font-display font-semibold text-base text-[#20263A] dark:text-white truncate flex items-center gap-1.5">
+            <h2 className="font-display font-semibold text-[15px] text-[#20263A] dark:text-white truncate flex items-center gap-1.5">
               {chat.isEncrypted && <Lock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
               <span className="truncate">{chat.title}</span>
+              {chat.isMuted && <VolumeX className="w-3.5 h-3.5 text-[#737D94] shrink-0" />}
             </h2>
             <p
               className={`text-xs truncate ${
                 typingUsers.length > 0 || chat.peer?.isOnline
-                  ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                  ? 'text-[#5578FF] dark:text-sky-400 font-medium'
                   : 'text-[#737D94] dark:text-slate-400'
               }`}
             >
@@ -466,68 +729,136 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 relative">
           {chat.isEncrypted && (
             <button
               type="button"
               onClick={onOpenSafetyVerify}
               title="E2EE kalit barmoq izini tekshirish"
-              className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors cursor-pointer"
+              className="p-2 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors cursor-pointer"
             >
-              <ShieldCheck className="w-4 h-4" />
+              <ShieldCheck className="w-[18px] h-[18px]" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setSelectMode((s) => !s);
-              setSelectedIds([]);
-            }}
-            title={t.selectMessages}
-            className={`p-2.5 rounded-xl transition-colors cursor-pointer ${
-              selectMode
-                ? 'neon-gradient text-white'
-                : 'text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A]'
-            }`}
-          >
-            <CheckSquare className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onStartCall('audio')}
-            title="Audio qoʻngʻiroq"
-            className="p-2.5 rounded-xl text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#5578FF] dark:hover:text-white transition-colors cursor-pointer"
-          >
-            <Phone className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onStartCall('video')}
-            title="Video qoʻngʻiroq"
-            className="p-2.5 rounded-xl text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#5578FF] dark:hover:text-white transition-colors cursor-pointer"
-          >
-            <Video className="w-4 h-4" />
-          </button>
+
           <button
             type="button"
             onClick={() => setSearchOpen((s) => !s)}
             title="Xabarlardan qidirish"
-            className={`p-2.5 rounded-xl transition-colors cursor-pointer ${
+            className={`p-2 rounded-full transition-colors cursor-pointer ${
               searchOpen
                 ? 'neon-gradient text-white'
                 : 'text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A]'
             }`}
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-[18px] h-[18px]" />
           </button>
+
+          {!chat.isSelfChat && chat.type !== 'channel' && (
+            <>
+              <button
+                type="button"
+                onClick={() => onStartCall('audio')}
+                title="Audio qoʻngʻiroq"
+                className="p-2 rounded-full text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#5578FF] dark:hover:text-white transition-colors cursor-pointer"
+              >
+                <Phone className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartCall('video')}
+                title="Video qoʻngʻiroq"
+                className="hidden sm:inline-flex p-2 rounded-full text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#5578FF] dark:hover:text-white transition-colors cursor-pointer"
+              >
+                <Video className="w-[18px] h-[18px]" />
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={onOpenChatInfo}
-            title="Chat maʼlumotlari va media"
-            className="p-2.5 rounded-xl text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] transition-colors cursor-pointer"
+            title="Chat profili va media"
+            className={`p-2 rounded-full transition-colors cursor-pointer ${
+              infoOpen
+                ? 'bg-[#5578FF]/15 text-[#5578FF] dark:text-sky-400'
+                : 'text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A]'
+            }`}
           >
-            <Info className="w-4 h-4" />
+            <PanelRight className="w-[18px] h-[18px]" />
           </button>
+
+          <div className="relative" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setHeaderMenuOpen((s) => !s)}
+              title="Qoʻshimcha amallar"
+              className="p-2 rounded-full text-[#737D94] dark:text-slate-300 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] transition-colors cursor-pointer"
+            >
+              <MoreVertical className="w-[18px] h-[18px]" />
+            </button>
+
+            {headerMenuOpen && (
+              <div className="absolute right-0 top-11 z-30 w-56 rounded-xl uz-glass p-1.5 space-y-1 text-xs text-[#20263A] dark:text-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectMode((s) => !s);
+                    setSelectedIds([]);
+                    setHeaderMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <CheckSquare className="w-4 h-4 text-[#5578FF]" />
+                  <span>{selectMode ? 'Tanlashni bekor qilish' : 'Xabarlarni tanlash'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleMuteChat();
+                    setHeaderMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
+                >
+                  {chat.isMuted ? (
+                    <BellRing className="w-4 h-4 text-[#5578FF]" />
+                  ) : (
+                    <VolumeX className="w-4 h-4 text-[#737D94]" />
+                  )}
+                  <span>{chat.isMuted ? 'Bildirishnomalarni yoqish' : 'Ovozsiz qilish'}</span>
+                </button>
+                {scheduledMessages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScheduledDrawerOpen((s) => !s);
+                      setHeaderMenuOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Clock className="w-4 h-4 text-amber-500" />
+                      <span>Rejalashtirilgan</span>
+                    </span>
+                    <span className="font-mono-num px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                      {scheduledMessages.length}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setHeaderMenuOpen(false);
+                    await onClearChatHistory();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                >
+                  <Eraser className="w-4 h-4" />
+                  <span>Tarixni mendan tozalash</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -563,27 +894,66 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
         </div>
       )}
 
-      {/* Search bar inside thread */}
+      {/* Telegram In-Chat Search Bar with Match Navigation */}
       {searchOpen && (
-        <div className="relative z-10 px-4 md:px-6 py-2.5 bg-[#F5F6FA]/95 dark:bg-[#141432] border-b border-[#DCE2EF] dark:border-white/[0.07] flex items-center gap-2">
-          <Search className="w-4 h-4 text-[#737D94]" />
+        <div className="relative z-10 px-4 md:px-6 py-2 bg-[#F5F6FA]/95 dark:bg-[#141432] border-b border-[#DCE2EF] dark:border-white/[0.07] flex items-center gap-2">
+          <Search className="w-4 h-4 text-[#5578FF]" />
           <input
             type="text"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setSearchMatchIdx(0);
+            }}
             placeholder="Suhbat ichida qidirish..."
             autoFocus
             className="flex-1 bg-transparent text-sm text-[#20263A] dark:text-white placeholder:text-[#737D94] focus:outline-none"
           />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="text-xs text-[#737D94] hover:text-[#20263A] dark:hover:text-white cursor-pointer"
-            >
-              Tozalash
-            </button>
+          {searchQuery.trim() && (
+            <div className="flex items-center gap-1 text-xs font-mono-num text-[#737D94]">
+              <span>
+                {searchMatches.length === 0
+                  ? '0 / 0'
+                  : `${(searchMatchIdx % searchMatches.length) + 1} / ${searchMatches.length}`}
+              </span>
+              <button
+                type="button"
+                disabled={searchMatches.length === 0}
+                onClick={() =>
+                  setSearchMatchIdx((i) =>
+                    searchMatches.length === 0
+                      ? 0
+                      : (i - 1 + searchMatches.length) % searchMatches.length,
+                  )
+                }
+                className="p-1 rounded hover:bg-[#E4E9F5] dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronUp className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={searchMatches.length === 0}
+                onClick={() =>
+                  setSearchMatchIdx((i) =>
+                    searchMatches.length === 0 ? 0 : (i + 1) % searchMatches.length,
+                  )
+                }
+                className="p-1 rounded hover:bg-[#E4E9F5] dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            </div>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setSearchOpen(false);
+            }}
+            className="p-1 rounded text-[#737D94] hover:text-[#20263A] dark:hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -595,7 +965,7 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
             <button
               type="button"
               onClick={() => {
-                const chosen = messages.filter((m) => selectedIds.includes(m.id));
+                const chosen = regularMessages.filter((m) => selectedIds.includes(m.id));
                 onBulkForward(chosen);
                 setSelectMode(false);
                 setSelectedIds([]);
@@ -617,31 +987,117 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
               className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-600 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Mendan oʻchirish</span>
+              <span>Oʻchirish</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Pinned Banner */}
-      {pinnedMsg && (
-        <div className="relative z-10 px-4 md:px-6 py-2 bg-[#ECEFF7]/90 dark:bg-[#19183e]/95 backdrop-blur-sm border-b border-[#DCE2EF] dark:border-indigo-500/20 flex items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <Pin className="w-3.5 h-3.5 text-[#5578FF] dark:text-indigo-400 shrink-0" />
-            <span className="font-semibold text-[#5578FF] dark:text-indigo-300 shrink-0">
-              Mahkamlangan xabar:
-            </span>
-            <span className="text-[#20263A] dark:text-slate-200 truncate">
-              {decryptedBodies[pinnedMsg.id] || pinnedMsg.body || pinnedMsg.mediaName || 'Media fayl'}
-            </span>
-          </div>
+      {/* Telegram Clickable Pinned Message Bar */}
+      {activePinned && (
+        <div className="relative z-10 px-4 md:px-6 py-2 bg-[#ECEFF7]/92 dark:bg-[#16163a]/95 backdrop-blur-sm border-b border-[#DCE2EF] dark:border-indigo-500/20 flex items-center justify-between gap-3 text-xs">
           <button
             type="button"
-            onClick={() => onPinMessage(pinnedMsg.id)}
-            className="text-[#737D94] hover:text-[#20263A] dark:hover:text-white cursor-pointer"
+            onClick={() => {
+              jumpToMessage(activePinned.id);
+              if (pinnedMessages.length > 1) {
+                setPinnedIdx((i) => (i + 1) % pinnedMessages.length);
+              }
+            }}
+            className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+          >
+            <div className="w-0.5 h-7 rounded-full bg-[#5578FF] shrink-0" />
+            <div className="min-w-0">
+              <div className="font-semibold text-[#5578FF] dark:text-sky-400 flex items-center gap-1.5">
+                <Pin className="w-3 h-3 shrink-0" />
+                <span>
+                  Mahkamlangan xabar
+                  {pinnedMessages.length > 1
+                    ? ` (${(pinnedIdx % pinnedMessages.length) + 1}/${pinnedMessages.length})`
+                    : ''}
+                </span>
+              </div>
+              <div className="text-[#20263A] dark:text-slate-200 truncate">
+                {activePinned.kind === 'poll'
+                  ? activePinned.poll?.question || 'Soʻrovnoma'
+                  : decryptedBodies[activePinned.id] ||
+                    activePinned.body ||
+                    activePinned.mediaName ||
+                    'Media fayl'}
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onPinMessage(activePinned.id)}
+            title="Mahkamlashdan chiqarish"
+            className="p-1 text-[#737D94] hover:text-[#20263A] dark:hover:text-white cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Scheduled Messages Quick Bar */}
+      {scheduledMessages.length > 0 && !scheduledDrawerOpen && (
+        <button
+          type="button"
+          onClick={() => setScheduledDrawerOpen(true)}
+          className="relative z-10 px-4 md:px-6 py-1.5 bg-amber-500/12 border-b border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <Clock className="w-3.5 h-3.5" />
+            <span>{scheduledMessages.length} ta rejalashtirilgan xabar kutmoqda</span>
+          </span>
+          <span className="font-semibold underline">Koʻrish</span>
+        </button>
+      )}
+
+      {/* Scheduled Messages Drawer */}
+      {scheduledDrawerOpen && scheduledMessages.length > 0 && (
+        <div className="relative z-20 px-4 md:px-6 py-3 bg-[#F5F6FA] dark:bg-[#141434] border-b border-[#DCE2EF] dark:border-white/10 space-y-2 max-h-56 overflow-y-auto">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-[#20263A] dark:text-white flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-amber-500" />
+              Rejalashtirilgan xabarlar
+            </span>
+            <button
+              type="button"
+              onClick={() => setScheduledDrawerOpen(false)}
+              className="text-[#737D94] hover:text-[#20263A] dark:hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {scheduledMessages.map((sm) => (
+            <div
+              key={sm.id}
+              className="p-2.5 rounded-xl bg-white dark:bg-[#1c1c42] border border-[#DCE2EF] dark:border-white/10 flex items-center justify-between gap-3 text-xs"
+            >
+              <div className="min-w-0">
+                <div className="text-[#20263A] dark:text-white truncate">{sm.body}</div>
+                <div className="text-[11px] text-amber-600 dark:text-amber-300 font-mono-num">
+                  {sm.scheduledAt ? new Date(sm.scheduledAt).toLocaleString('uz-UZ') : ''}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onPublishScheduled(sm.id)}
+                  className="px-2.5 py-1 rounded-lg neon-gradient text-white font-medium cursor-pointer"
+                >
+                  Hozir yuborish
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteMessage(sm.id, 'everyone')}
+                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -657,12 +1113,14 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
 
       {/* Message List */}
       <div
-        className={`relative z-10 flex-1 overflow-y-auto px-4 md:px-8 ${
-          density === 'compact' ? 'py-3 space-y-1.5' : 'py-6 space-y-3'
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className={`relative z-10 flex-1 overflow-y-auto px-3 sm:px-6 md:px-10 ${
+          density === 'compact' ? 'py-3' : 'py-5'
         }`}
       >
         {hasMoreMessages && !loading && (
-          <div className="flex justify-center pb-2">
+          <div className="flex justify-center pb-3">
             <button
               type="button"
               onClick={onLoadOlder}
@@ -684,22 +1142,41 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
               />
             ))}
           </div>
-        ) : visibleMessages.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-sm text-[#737D94] dark:text-slate-400">
-            {t.noMessages}
+        ) : regularMessages.length === 0 ? (
+          <div className="h-full flex items-center justify-center">
+            <div className="px-5 py-3 rounded-2xl uz-glass text-xs text-[#737D94] dark:text-slate-300">
+              {t.noMessages}
+            </div>
           </div>
         ) : (
-          visibleMessages.map((msg, idx) => {
-            const prev = visibleMessages[idx - 1];
+          regularMessages.map((msg, idx) => {
+            const prev = regularMessages[idx - 1];
+            const next = regularMessages[idx + 1];
+
             const showDate =
               !prev ||
               new Date(prev.createdAt).toDateString() !==
                 new Date(msg.createdAt).toDateString();
 
+            const sameSenderAsPrev =
+              !showDate &&
+              prev &&
+              prev.kind !== 'system' &&
+              prev.senderId === msg.senderId &&
+              new Date(msg.createdAt).getTime() - new Date(prev.createdAt).getTime() < 180_000;
+
+            const sameSenderAsNext =
+              next &&
+              next.kind !== 'system' &&
+              new Date(next.createdAt).toDateString() ===
+                new Date(msg.createdAt).toDateString() &&
+              next.senderId === msg.senderId &&
+              new Date(next.createdAt).getTime() - new Date(msg.createdAt).getTime() < 180_000;
+
             if (msg.kind === 'system') {
               return (
                 <div key={msg.id} className="text-center py-2">
-                  <span className="px-3 py-1 rounded-full bg-[#F5F6FA]/90 dark:bg-white/[0.04] text-xs text-[#737D94] dark:text-slate-400 border border-[#DCE2EF] dark:border-transparent">
+                  <span className="px-3 py-1 rounded-full bg-[#F5F6FA]/90 dark:bg-white/[0.06] text-xs text-[#737D94] dark:text-slate-300 border border-[#DCE2EF] dark:border-transparent">
                     {msg.body}
                   </span>
                 </div>
@@ -709,9 +1186,15 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
             const isOwn = msg.senderId === currentUser.id;
             const menuOpen = activeMenuMsgId === msg.id;
             const isSelected = selectedIds.includes(msg.id);
+            const isHighlighted = highlightMsgId === msg.id;
             const displayText = msg.isEncryptedPayload
               ? decryptedBodies[msg.id] || 'Shifr ochilmoqda...'
               : msg.body;
+
+            const stickerData =
+              !msg.isDeleted && msg.kind === 'sticker'
+                ? parseStickerBody(msg.body)
+                : null;
 
             let parsedLink: { url: string; host: string } | null = null;
             if (msg.linkPreviewJson) {
@@ -734,7 +1217,7 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
             return (
               <React.Fragment key={msg.id}>
                 {showDate && (
-                  <div className="flex justify-center py-2">
+                  <div className="flex justify-center py-2.5">
                     <span className="px-3.5 py-1 rounded-full text-xs font-medium bg-[#F5F6FA]/95 dark:bg-[#191939] text-[#737D94] dark:text-slate-300 border border-[#DCE2EF] dark:border-white/[0.06] shadow-xs backdrop-blur-sm">
                       {formatDateDivider(msg.createdAt)}
                     </span>
@@ -744,7 +1227,7 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
                 {idx === firstUnreadIndex && firstUnreadIndex > 0 && (
                   <div className="flex items-center gap-3 py-2">
                     <div className="flex-1 h-px bg-[#5578FF]/30" />
-                    <span className="text-[11px] font-semibold text-[#5578FF] dark:text-indigo-300">
+                    <span className="text-[11px] font-semibold text-[#5578FF] dark:text-sky-300">
                       Oʻqilmagan xabarlar
                     </span>
                     <div className="flex-1 h-px bg-[#5578FF]/30" />
@@ -752,11 +1235,25 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
                 )}
 
                 <div
+                  data-msg-id={msg.id}
                   onClick={() => selectMode && toggleSelectId(msg.id)}
+                  onDoubleClick={() => {
+                    if (!msg.isDeleted && !selectMode) onReactMessage(msg.id, '❤️');
+                  }}
+                  onContextMenu={(e) => {
+                    if (!msg.isDeleted && !selectMode) {
+                      e.preventDefault();
+                      setActiveMenuMsgId(menuOpen ? null : msg.id);
+                    }
+                  }}
                   className={`group flex items-end gap-2 ${
-                    isOwn ? 'justify-end' : 'justify-start'
-                  } ${selectMode ? 'cursor-pointer' : ''} ${
-                    isSelected ? 'bg-[#5578FF]/10 rounded-xl p-1 -mx-1' : ''
+                    sameSenderAsPrev ? 'mt-0.5' : 'mt-2.5'
+                  } ${isOwn ? 'justify-end' : 'justify-start'} ${
+                    selectMode ? 'cursor-pointer' : ''
+                  } ${isSelected ? 'bg-[#5578FF]/12 rounded-xl p-1 -mx-1' : ''} ${
+                    isHighlighted
+                      ? 'ring-2 ring-[#5578FF] bg-[#5578FF]/15 rounded-2xl p-1 -m-1 transition-all'
+                      : ''
                   }`}
                 >
                   {selectMode && (
@@ -769,360 +1266,542 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
                   )}
 
                   {!isOwn && chat.type === 'group' && (
-                    <Avatar
-                      src={msg.senderAvatar}
-                      name={msg.senderName || 'U'}
-                      size="sm"
-                    />
+                    <div className="w-8 shrink-0">
+                      {!sameSenderAsNext && (
+                        <Avatar
+                          src={msg.senderAvatar}
+                          name={msg.senderName || 'U'}
+                          size="sm"
+                        />
+                      )}
+                    </div>
                   )}
 
-                  <div
-                    className={`relative max-w-[82%] md:max-w-[66%] rounded-2xl ${
-                      density === 'compact' ? 'px-3 py-1.5' : 'px-4 py-2.5'
-                    } ${
-                      isOwn
-                        ? 'neon-gradient text-white rounded-br-md'
-                        : 'bg-[#E9EDF6] dark:bg-[#1b1b3b] text-[#20263A] dark:text-slate-100 border border-[#DCE2EF] dark:border-white/[0.06] shadow-[0_2px_10px_-6px_rgba(32,38,58,0.14)] rounded-bl-md'
-                    }`}
-                  >
-                    {!isOwn && chat.type === 'group' && msg.senderName && (
-                      <div className="text-xs font-semibold text-[#5578FF] dark:text-indigo-300 mb-1 flex items-center gap-2">
-                        <span>{msg.senderName}</span>
-                        {msg.topic && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#5578FF]/15 text-[#5578FF] dark:text-indigo-300">
-                            #{msg.topic}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {msg.isScheduledPending && (
-                      <div className="text-[10px] mb-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400/20 text-amber-200">
-                        <Clock className="w-3 h-3" />
-                        <span>
-                          Rejalashtirilgan:{' '}
-                          {msg.scheduledAt
-                            ? new Date(msg.scheduledAt).toLocaleString('uz-UZ')
-                            : ''}
+                  {stickerData ? (
+                    <div className="relative max-w-[220px] flex flex-col items-center">
+                      <div
+                        className="w-36 h-36 rounded-3xl flex flex-col items-center justify-center gap-1.5 shadow-lg select-none p-3 text-white"
+                        style={{
+                          background: `linear-gradient(135deg, ${stickerData.bgFrom}, ${stickerData.bgTo})`,
+                        }}
+                      >
+                        <span className="text-5xl leading-none">{stickerData.emoji}</span>
+                        <span className="font-display font-bold text-sm text-center leading-tight">
+                          {stickerData.label}
                         </span>
                       </div>
-                    )}
-
-                    {msg.forwardedFromChatId && (
-                      <div
-                        className={`text-[11px] mb-1 flex items-center gap-1 ${
-                          isOwn ? 'text-indigo-100/80' : 'text-[#737D94]'
-                        }`}
-                      >
-                        <Forward className="w-3 h-3" />
-                        <span>Yoʻnaltirilgan xabar</span>
+                      <div className="mt-1 px-2 py-0.5 rounded-full bg-white/85 dark:bg-[#191939] border border-[#DCE2EF] dark:border-white/10 text-[10px] font-mono-num text-[#737D94] dark:text-slate-300 flex items-center gap-1">
+                        <span>{formatMsgTime(msg.createdAt)}</span>
+                        {isOwn &&
+                          (msg.deliveryStatus === 'read' ? (
+                            <CheckCheck className="w-3 h-3 text-[#5578FF] dark:text-sky-400" />
+                          ) : (
+                            <Check className="w-3 h-3" />
+                          ))}
                       </div>
-                    )}
-
-                    {msg.replyTo && (
-                      <div
-                        className={`mb-2 px-3 py-1.5 rounded-xl text-xs ${
-                          isOwn
-                            ? 'bg-white/15 text-white/90'
-                            : 'bg-white/80 dark:bg-white/[0.06] text-[#20263A] dark:text-slate-300 border border-[#DCE2EF]/70 dark:border-transparent'
-                        }`}
-                      >
-                        <div className="font-semibold text-[#5578FF] dark:text-inherit">{msg.replyTo.senderName}</div>
-                        <div className="truncate opacity-85">
-                          {decryptedBodies[msg.replyTo.id] || msg.replyTo.body}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Contact Card */}
-                    {sharedContact && (
-                      <div
-                        className={`mb-1 flex items-center gap-3 p-2.5 rounded-xl ${
-                          isOwn
-                            ? 'bg-white/15'
-                            : 'bg-white/80 dark:bg-white/[0.06] border border-[#DCE2EF]/70 dark:border-transparent'
-                        }`}
-                      >
-                        <div className="w-9 h-9 rounded-full bg-[#5578FF]/20 text-[#5578FF] dark:text-indigo-300 flex items-center justify-center">
-                          <UserIcon className="w-4 h-4" />
-                        </div>
-                        <div className="text-xs">
-                          <div className="font-semibold">{sharedContact.displayName}</div>
-                          <div className="opacity-80">
-                            {sharedContact.username ? `@${sharedContact.username}` : ''}{' '}
-                            {sharedContact.phone || ''}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Media Attachments */}
-                    {!msg.isDeleted && msg.kind === 'image' && msg.mediaUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setLightboxUrl(msg.mediaUrl)}
-                        className="block mb-2 rounded-xl overflow-hidden cursor-zoom-in"
-                      >
-                        <img
-                          src={msg.mediaUrl}
-                          alt={msg.mediaName || 'Rasm'}
-                          referrerPolicy="no-referrer"
-                          className="max-h-72 w-full object-cover rounded-xl"
-                        />
-                      </button>
-                    )}
-
-                    {!msg.isDeleted && msg.kind === 'video' && msg.mediaUrl && (
-                      <video
-                        src={msg.mediaUrl}
-                        controls
-                        className="max-h-72 rounded-xl mb-2 w-full"
-                      />
-                    )}
-
-                    {!msg.isDeleted &&
-                      (msg.kind === 'voice' || msg.kind === 'audio') &&
-                      msg.mediaUrl && (
-                        <div className="mb-1.5 flex items-center gap-2">
-                          <audio src={msg.mediaUrl} controls className="h-9 max-w-[240px]" />
-                        </div>
-                      )}
-
-                    {!msg.isDeleted && msg.kind === 'document' && msg.mediaUrl && (
-                      <a
-                        href={msg.mediaUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className={`mb-2 flex items-center gap-2.5 p-2.5 rounded-xl text-xs ${
-                          isOwn
-                            ? 'bg-white/15 hover:bg-white/20 text-white'
-                            : 'bg-white/85 dark:bg-white/[0.06] hover:bg-white dark:hover:bg-white/10 border border-[#DCE2EF]/70 dark:border-transparent'
-                        }`}
-                      >
-                        <FileText className="w-4 h-4 shrink-0" />
-                        <div className="min-w-0 flex-1">
-                          <div className="font-medium truncate">
-                            {msg.mediaName || 'Hujjat'}
-                          </div>
-                          {msg.mediaSize && (
-                            <div className="opacity-75 font-mono-num">
-                              {Math.round(msg.mediaSize / 1024)} KB
-                            </div>
-                          )}
-                        </div>
-                      </a>
-                    )}
-
-                    {msg.kind !== 'contact' && displayText && (
-                      <p
-                        className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                          msg.isDeleted ? 'italic opacity-70' : ''
-                        }`}
-                      >
-                        {displayText}
-                      </p>
-                    )}
-
-                    {parsedLink && !msg.isDeleted && (
-                      <a
-                        href={parsedLink.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`mt-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs ${
-                          isOwn
-                            ? 'bg-white/15 text-white'
-                            : 'bg-white/85 dark:bg-white/[0.06] text-[#5578FF] dark:text-indigo-300 border border-[#DCE2EF]/70 dark:border-transparent'
-                        }`}
-                      >
-                        <span className="truncate font-medium">{parsedLink.host}</span>
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      </a>
-                    )}
-
-                    {/* Reactions */}
-                    {msg.reactions.length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-2">
-                        {msg.reactions.map((r) => {
-                          const reacted = r.userIds.includes(currentUser.id);
-                          return (
-                            <button
-                              key={r.emoji}
-                              type="button"
-                              onClick={() => onReactMessage(msg.id, r.emoji)}
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs cursor-pointer transition-colors ${
-                                reacted
-                                  ? 'bg-[#5578FF]/25 ring-1 ring-[#5578FF]/50'
-                                  : isOwn
-                                    ? 'bg-white/15 hover:bg-white/25'
-                                    : 'bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20'
-                              }`}
-                            >
-                              <span>{r.emoji}</span>
-                              <span className="font-mono-num text-[11px]">{r.count}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Channel Comments Trigger */}
-                    {chat.type === 'channel' && !msg.isDeleted && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenComments(msg)}
-                        className={`mt-2 pt-1.5 border-t w-full flex items-center justify-between text-xs cursor-pointer ${
-                          isOwn
-                            ? 'border-white/15 text-indigo-100 hover:text-white'
-                            : 'border-[#DCE2EF] dark:border-white/10 text-[#5578FF] dark:text-indigo-300'
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1.5">
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>{t.comments}</span>
-                        </span>
-                        <span className="font-mono-num">{msg.commentsCount || 0}</span>
-                      </button>
-                    )}
-
-                    {/* Metadata footer */}
+                    </div>
+                  ) : (
                     <div
-                      className={`mt-1 flex items-center justify-end gap-1.5 text-[11px] font-mono-num ${
-                        isOwn ? 'text-indigo-100/85' : 'text-[#737D94] dark:text-slate-400'
+                      className={`relative max-w-[84%] md:max-w-[66%] rounded-2xl ${
+                        density === 'compact' ? 'px-3 py-1.5' : 'px-3.5 py-2'
+                      } ${
+                        isOwn
+                          ? `neon-gradient text-white ${sameSenderAsNext ? 'rounded-br-lg' : 'rounded-br-xs'}`
+                          : `bg-[#E9EDF6] dark:bg-[#1b1b3b] text-[#20263A] dark:text-slate-100 border border-[#DCE2EF] dark:border-white/[0.06] shadow-[0_2px_10px_-6px_rgba(32,38,58,0.14)] ${
+                              sameSenderAsNext ? 'rounded-bl-lg' : 'rounded-bl-xs'
+                            }`
                       }`}
                     >
-                      {msg.isEncryptedPayload && <Lock className="w-3 h-3" />}
-                      {msg.isSilent && <BellOff className="w-3 h-3" />}
-                      {chat.type === 'channel' && (
-                        <span className="inline-flex items-center gap-0.5 mr-1">
-                          <Eye className="w-3 h-3" />
-                          <span>{msg.viewsCount || 1}</span>
-                        </span>
-                      )}
-                      {msg.isEdited && !msg.isDeleted && <span>tahrirlangan</span>}
-                      <span>{formatMsgTime(msg.createdAt)}</span>
-                      {isOwn &&
-                        (msg.deliveryStatus === 'read' ? (
-                          <CheckCheck className="w-3.5 h-3.5 text-sky-200" />
-                        ) : msg.deliveryStatus === 'delivered' ? (
-                          <CheckCheck className="w-3.5 h-3.5 opacity-80" />
-                        ) : (
-                          <Check className="w-3.5 h-3.5 opacity-80" />
-                        ))}
-                    </div>
+                      {!isOwn &&
+                        chat.type === 'group' &&
+                        msg.senderName &&
+                        !sameSenderAsPrev && (
+                          <div className="text-xs font-semibold text-[#5578FF] dark:text-sky-400 mb-1 flex items-center gap-2">
+                            <span>{msg.senderName}</span>
+                            {msg.topic && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#5578FF]/15 text-[#5578FF] dark:text-indigo-300">
+                                #{msg.topic}
+                              </span>
+                            )}
+                          </div>
+                        )}
 
-                    {/* Hover Quick Actions */}
-                    {!msg.isDeleted && !selectMode && (
-                      <div
-                        className={`absolute top-1 ${
-                          isOwn ? '-left-9' : '-right-9'
-                        } opacity-0 group-hover:opacity-100 transition-opacity`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveMenuMsgId(menuOpen ? null : msg.id)
-                          }
-                          className="p-1.5 rounded-lg bg-white dark:bg-[#1f1f44] border border-[#DCE2EF] dark:border-white/10 text-[#737D94] dark:text-slate-200 hover:text-[#20263A] shadow-md cursor-pointer"
+                      {msg.forwardedFromChatId && (
+                        <div
+                          className={`text-[11px] mb-1 flex items-center gap-1 ${
+                            isOwn ? 'text-indigo-100/85' : 'text-[#5578FF] dark:text-sky-400'
+                          }`}
                         >
-                          <MoreVertical className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-
-                    {menuOpen && (
-                      <div
-                        className={`absolute z-30 top-8 ${
-                          isOwn ? 'right-0' : 'left-0'
-                        } w-52 rounded-xl uz-glass p-1.5 space-y-1 text-[#20263A] dark:text-slate-100`}
-                      >
-                        <div className="flex items-center justify-between px-1.5 py-1 border-b border-[#DCE2EF] dark:border-white/10">
-                          {QUICK_EMOJIS.slice(0, 5).map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => {
-                                onReactMessage(msg.id, em);
-                                setActiveMenuMsgId(null);
-                              }}
-                              className="hover:scale-125 transition-transform text-sm cursor-pointer"
-                            >
-                              {em}
-                            </button>
-                          ))}
+                          <Forward className="w-3 h-3" />
+                          <span>Yoʻnaltirilgan xabar</span>
                         </div>
+                      )}
+
+                      {msg.replyTo && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setReplyTo(msg);
-                            setActiveMenuMsgId(null);
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (msg.replyTo?.id) jumpToMessage(msg.replyTo.id);
                           }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs cursor-pointer transition-colors ${
+                            isOwn
+                              ? 'bg-white/15 hover:bg-white/25 text-white/95'
+                              : 'bg-white/85 dark:bg-white/[0.07] hover:bg-white text-[#20263A] dark:text-slate-200 border border-[#DCE2EF]/70 dark:border-transparent'
+                          }`}
                         >
-                          <Reply className="w-3.5 h-3.5 text-[#5578FF]" />
-                          <span>{t.reply}</span>
+                          <div className="font-semibold text-[11px] text-[#5578FF] dark:text-sky-300">
+                            {isOwn ? msg.replyTo.senderName : msg.replyTo.senderName}
+                          </div>
+                          <div className="truncate opacity-85">
+                            {decryptedBodies[msg.replyTo.id] || msg.replyTo.body}
+                          </div>
                         </button>
+                      )}
+
+                      {/* Poll Card */}
+                      {!msg.isDeleted && msg.kind === 'poll' && msg.poll && (
+                        <div className="min-w-[235px] sm:min-w-[285px] space-y-2.5 py-0.5">
+                          <div>
+                            <div className="font-display font-bold text-sm leading-snug">
+                              {msg.poll.question}
+                            </div>
+                            <div
+                              className={`text-[11px] mt-0.5 ${
+                                isOwn ? 'text-indigo-100/80' : 'text-[#737D94] dark:text-slate-400'
+                              }`}
+                            >
+                              {msg.poll.isQuiz
+                                ? 'Viktorina'
+                                : msg.poll.allowsMultiple
+                                  ? 'Bir nechta javob'
+                                  : msg.poll.isAnonymous
+                                    ? 'Anonim soʻrovnoma'
+                                    : 'Ochiq soʻrovnoma'}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {msg.poll.options.map((opt, oIdx) => {
+                              const myPicked = msg.poll!.myVotes.includes(oIdx);
+                              const hasVotedAny = msg.poll!.myVotes.length > 0;
+                              const isCorrect =
+                                msg.poll!.isQuiz && msg.poll!.correctOptionIndex === oIdx;
+                              const isWrongPicked =
+                                msg.poll!.isQuiz &&
+                                myPicked &&
+                                msg.poll!.correctOptionIndex !== null &&
+                                msg.poll!.correctOptionIndex !== oIdx;
+
+                              return (
+                                <button
+                                  key={oIdx}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onVotePoll(msg.id, oIdx);
+                                  }}
+                                  className={`relative w-full text-left rounded-xl px-3 py-2 text-xs overflow-hidden border transition-all cursor-pointer ${
+                                    isWrongPicked
+                                      ? 'border-rose-400 bg-rose-500/15'
+                                      : isCorrect && hasVotedAny
+                                        ? 'border-emerald-400 bg-emerald-500/15'
+                                        : myPicked
+                                          ? isOwn
+                                            ? 'border-white/70 bg-white/20'
+                                            : 'border-[#5578FF] bg-[#5578FF]/12'
+                                          : isOwn
+                                            ? 'border-white/20 bg-white/10 hover:bg-white/15'
+                                            : 'border-[#DCE2EF] dark:border-white/10 bg-white/80 dark:bg-white/[0.04] hover:bg-white dark:hover:bg-white/[0.08]'
+                                  }`}
+                                >
+                                  {hasVotedAny && (
+                                    <div
+                                      className={`absolute inset-y-0 left-0 transition-all duration-300 ${
+                                        isOwn
+                                          ? 'bg-white/20'
+                                          : 'bg-[#5578FF]/16 dark:bg-sky-500/20'
+                                      }`}
+                                      style={{ width: `${opt.percentage}%` }}
+                                    />
+                                  )}
+                                  <div className="relative z-10 flex items-center justify-between gap-2">
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      {isWrongPicked ? (
+                                        <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                      ) : isCorrect && hasVotedAny ? (
+                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                      ) : myPicked ? (
+                                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                      ) : (
+                                        <span className="w-3.5 h-3.5 rounded-full border border-current opacity-60 shrink-0" />
+                                      )}
+                                      <span className="font-medium truncate">{opt.text}</span>
+                                    </span>
+                                    {hasVotedAny && (
+                                      <span className="font-mono-num font-semibold shrink-0">
+                                        {opt.percentage}%
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div
+                            className={`text-[11px] flex items-center justify-between ${
+                              isOwn ? 'text-indigo-100/80' : 'text-[#737D94] dark:text-slate-400'
+                            }`}
+                          >
+                            <span className="font-mono-num">
+                              {msg.poll.totalVotes} ta ovoz
+                            </span>
+                            {msg.poll.myVotes.length > 0 && !msg.poll.isQuiz && !msg.poll.allowsMultiple && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onVotePoll(msg.id, msg.poll!.myVotes[0]);
+                                }}
+                                className="underline hover:opacity-100 cursor-pointer"
+                              >
+                                Ovozni qaytarish
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Contact Card */}
+                      {sharedContact && (
+                        <div
+                          className={`mb-1 flex items-center gap-3 p-2.5 rounded-xl ${
+                            isOwn
+                              ? 'bg-white/15'
+                              : 'bg-white/80 dark:bg-white/[0.06] border border-[#DCE2EF]/70 dark:border-transparent'
+                          }`}
+                        >
+                          <div className="w-9 h-9 rounded-full bg-[#5578FF]/20 text-[#5578FF] dark:text-indigo-300 flex items-center justify-center">
+                            <UserIcon className="w-4 h-4" />
+                          </div>
+                          <div className="text-xs">
+                            <div className="font-semibold">{sharedContact.displayName}</div>
+                            <div className="opacity-80">
+                              {sharedContact.username ? `@${sharedContact.username}` : ''}{' '}
+                              {sharedContact.phone || ''}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Media Attachments */}
+                      {!msg.isDeleted && msg.kind === 'image' && msg.mediaUrl && (
                         <button
                           type="button"
-                          onClick={() => {
-                            onForwardMessage(msg);
-                            setActiveMenuMsgId(null);
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLightboxUrl(msg.mediaUrl);
                           }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          className="block mb-2 rounded-xl overflow-hidden cursor-zoom-in"
                         >
-                          <Forward className="w-3.5 h-3.5 text-[#5578FF]" />
-                          <span>{t.forward}</span>
+                          <img
+                            src={msg.mediaUrl}
+                            alt={msg.mediaName || 'Rasm'}
+                            referrerPolicy="no-referrer"
+                            className="max-h-72 w-full object-cover rounded-xl"
+                          />
                         </button>
+                      )}
+
+                      {!msg.isDeleted && msg.kind === 'video' && msg.mediaUrl && (
+                        <video
+                          src={msg.mediaUrl}
+                          controls
+                          className="max-h-72 rounded-xl mb-2 w-full"
+                        />
+                      )}
+
+                      {!msg.isDeleted &&
+                        (msg.kind === 'voice' || msg.kind === 'audio') &&
+                        msg.mediaUrl && (
+                          <VoicePlayerBubble
+                            src={msg.mediaUrl}
+                            durationSec={msg.mediaDurationSec}
+                            isOwn={isOwn}
+                          />
+                        )}
+
+                      {!msg.isDeleted && msg.kind === 'document' && msg.mediaUrl && (
+                        <a
+                          href={msg.mediaUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={`mb-2 flex items-center gap-2.5 p-2.5 rounded-xl text-xs ${
+                            isOwn
+                              ? 'bg-white/15 hover:bg-white/20 text-white'
+                              : 'bg-white/85 dark:bg-white/[0.06] hover:bg-white dark:hover:bg-white/10 border border-[#DCE2EF]/70 dark:border-transparent'
+                          }`}
+                        >
+                          <FileText className="w-4 h-4 shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium truncate">
+                              {msg.mediaName || 'Hujjat'}
+                            </div>
+                            {msg.mediaSize && (
+                              <div className="opacity-75 font-mono-num">
+                                {Math.round(msg.mediaSize / 1024)} KB
+                              </div>
+                            )}
+                          </div>
+                        </a>
+                      )}
+
+                      {msg.kind !== 'contact' &&
+                        msg.kind !== 'poll' &&
+                        displayText && (
+                          <p
+                            className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                              msg.isDeleted ? 'italic opacity-70' : ''
+                            }`}
+                          >
+                            {displayText}
+                          </p>
+                        )}
+
+                      {parsedLink && !msg.isDeleted && (
+                        <a
+                          href={parsedLink.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`mt-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs ${
+                            isOwn
+                              ? 'bg-white/15 text-white'
+                              : 'bg-white/85 dark:bg-white/[0.06] text-[#5578FF] dark:text-indigo-300 border border-[#DCE2EF]/70 dark:border-transparent'
+                          }`}
+                        >
+                          <span className="truncate font-medium">{parsedLink.host}</span>
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        </a>
+                      )}
+
+                      {/* Reactions */}
+                      {msg.reactions.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {msg.reactions.map((r) => {
+                            const reacted = r.userIds.includes(currentUser.id);
+                            return (
+                              <button
+                                key={r.emoji}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onReactMessage(msg.id, r.emoji);
+                                }}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs cursor-pointer transition-colors ${
+                                  reacted
+                                    ? 'bg-[#5578FF]/25 ring-1 ring-[#5578FF]/50'
+                                    : isOwn
+                                      ? 'bg-white/15 hover:bg-white/25'
+                                      : 'bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20'
+                                }`}
+                              >
+                                <span>{r.emoji}</span>
+                                <span className="font-mono-num text-[11px]">{r.count}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Channel Comments Trigger */}
+                      {chat.type === 'channel' && !msg.isDeleted && (
                         <button
                           type="button"
-                          onClick={() => {
-                            onPinMessage(msg.id);
-                            setActiveMenuMsgId(null);
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenComments(msg);
                           }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          className={`mt-2 pt-1.5 border-t w-full flex items-center justify-between text-xs cursor-pointer ${
+                            isOwn
+                              ? 'border-white/15 text-indigo-100 hover:text-white'
+                              : 'border-[#DCE2EF] dark:border-white/10 text-[#5578FF] dark:text-sky-300'
+                          }`}
                         >
-                          <Pin className="w-3.5 h-3.5 text-[#5578FF]" />
-                          <span>{msg.isPinned ? 'Boʻshatish' : t.pin}</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>{t.comments}</span>
+                          </span>
+                          <span className="font-mono-num">{msg.commentsCount || 0}</span>
                         </button>
-                        {isOwn && msg.kind === 'text' && !msg.isEncryptedPayload && (
+                      )}
+
+                      {/* Metadata footer */}
+                      <div
+                        className={`mt-1 flex items-center justify-end gap-1.5 text-[10.5px] font-mono-num ${
+                          isOwn ? 'text-indigo-100/85' : 'text-[#737D94] dark:text-slate-400'
+                        }`}
+                      >
+                        {msg.isEncryptedPayload && <Lock className="w-3 h-3" />}
+                        {msg.isSilent && <BellOff className="w-3 h-3" />}
+                        {chat.type === 'channel' && (
+                          <span className="inline-flex items-center gap-0.5 mr-1">
+                            <Eye className="w-3 h-3" />
+                            <span>{msg.viewsCount || 1}</span>
+                          </span>
+                        )}
+                        {msg.isEdited && !msg.isDeleted && <span>tahrirlangan</span>}
+                        <span>{formatMsgTime(msg.createdAt)}</span>
+                        {isOwn &&
+                          (msg.deliveryStatus === 'read' ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-sky-200" />
+                          ) : msg.deliveryStatus === 'delivered' ? (
+                            <CheckCheck className="w-3.5 h-3.5 opacity-80" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5 opacity-80" />
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick Hover Trigger */}
+                  {!msg.isDeleted && !selectMode && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="relative opacity-0 group-hover:opacity-100 transition-opacity self-center"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setActiveMenuMsgId(menuOpen ? null : msg.id)}
+                        className="p-1.5 rounded-full bg-white/90 dark:bg-[#1f1f44] border border-[#DCE2EF] dark:border-white/10 text-[#737D94] dark:text-slate-200 hover:text-[#20263A] shadow-sm cursor-pointer"
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
+
+                      {menuOpen && (
+                        <div
+                          className={`absolute z-30 bottom-8 ${
+                            isOwn ? 'right-0' : 'left-0'
+                          } w-52 rounded-xl uz-glass p-1.5 space-y-1 text-[#20263A] dark:text-slate-100`}
+                        >
+                          <div className="flex items-center justify-between px-1.5 py-1 border-b border-[#DCE2EF] dark:border-white/10">
+                            {QUICK_EMOJIS.slice(0, 6).map((em) => (
+                              <button
+                                key={em}
+                                type="button"
+                                onClick={() => {
+                                  onReactMessage(msg.id, em);
+                                  setActiveMenuMsgId(null);
+                                }}
+                                className="hover:scale-125 transition-transform text-sm cursor-pointer"
+                              >
+                                {em}
+                              </button>
+                            ))}
+                          </div>
                           <button
                             type="button"
                             onClick={() => {
-                              setEditingMsg(msg);
-                              setText(msg.body);
+                              setReplyTo(msg);
+                              setActiveMenuMsgId(null);
+                              textareaRef.current?.focus();
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          >
+                            <Reply className="w-3.5 h-3.5 text-[#5578FF]" />
+                            <span>{t.reply}</span>
+                          </button>
+                          {displayText && msg.kind === 'text' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(displayText);
+                                setCopiedMsgId(msg.id);
+                                window.setTimeout(() => setCopiedMsgId(null), 1500);
+                                setActiveMenuMsgId(null);
+                              }}
+                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5 text-[#5578FF]" />
+                              <span>{copiedMsgId === msg.id ? 'Nusxalandi' : 'Nusxalash'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onForwardMessage(msg);
                               setActiveMenuMsgId(null);
                             }}
                             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
                           >
-                            <Edit3 className="w-3.5 h-3.5 text-[#5578FF]" />
-                            <span>{t.edit}</span>
+                            <Forward className="w-3.5 h-3.5 text-[#5578FF]" />
+                            <span>{t.forward}</span>
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDeleteTarget(msg);
-                            setActiveMenuMsgId(null);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>{t.delete}</span>
-                        </button>
-                        {!isOwn && (
                           <button
                             type="button"
                             onClick={() => {
-                              onReportMessage(msg);
+                              onPinMessage(msg.id);
                               setActiveMenuMsgId(null);
                             }}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-amber-500 hover:bg-amber-500/10 cursor-pointer"
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
                           >
-                            <span>{t.report}</span>
+                            <Pin className="w-3.5 h-3.5 text-[#5578FF]" />
+                            <span>{msg.isPinned ? 'Boʻshatish' : t.pin}</span>
                           </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectMode(true);
+                              setSelectedIds([msg.id]);
+                              setActiveMenuMsgId(null);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          >
+                            <CheckSquare className="w-3.5 h-3.5 text-[#5578FF]" />
+                            <span>{t.selectMessages}</span>
+                          </button>
+                          {isOwn && msg.kind === 'text' && !msg.isEncryptedPayload && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMsg(msg);
+                                setText(msg.body);
+                                setActiveMenuMsgId(null);
+                                textareaRef.current?.focus();
+                              }}
+                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#E4E9F5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-[#5578FF]" />
+                              <span>{t.edit}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteTarget(msg);
+                              setActiveMenuMsgId(null);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{t.delete}</span>
+                          </button>
+                          {!isOwn && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onReportMessage(msg);
+                                setActiveMenuMsgId(null);
+                              }}
+                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-amber-500 hover:bg-amber-500/10 cursor-pointer"
+                            >
+                              <span>{t.report}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </React.Fragment>
             );
@@ -1131,9 +1810,21 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
         <div ref={bottomRef} />
       </div>
 
+      {/* Floating Telegram Scroll-to-Bottom Button */}
+      {showScrollDown && (
+        <button
+          type="button"
+          onClick={() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' })}
+          aria-label="Pastga tushish"
+          className="absolute right-5 bottom-24 z-20 w-10 h-10 rounded-full uz-glass text-[#5578FF] dark:text-sky-400 flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
+        >
+          <ArrowDown className="w-5 h-5" />
+        </button>
+      )}
+
       {/* Upload Progress Indicator */}
       {uploading && uploadProgress > 0 && (
-        <div className="relative z-10 mx-4 md:mx-6 mb-2">
+        <div className="relative z-10 mx-4 md:mx-8 mb-2">
           <div className="h-1.5 rounded-full bg-[#DCE2EF] dark:bg-white/10 overflow-hidden">
             <div
               className="h-full neon-gradient transition-all"
@@ -1143,13 +1834,36 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
         </div>
       )}
 
-      {/* Schedule Picker Bar */}
+      {/* Schedule Picker Bar with Quick Presets */}
       {scheduleOpen && (
-        <div className="relative z-10 mx-4 md:mx-6 mb-2 px-4 py-2 rounded-xl uz-glass flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-medium text-[#5578FF] dark:text-indigo-300 flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5" />
-            <span>Rejalashtirilgan vaqt:</span>
-          </span>
+        <div className="relative z-10 mx-4 md:mx-8 mb-2 px-4 py-2.5 rounded-xl uz-glass flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-[#5578FF] dark:text-sky-400 flex items-center gap-1.5 mr-1">
+              <Clock className="w-3.5 h-3.5" />
+              <span>Vaqt:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => applySchedulePreset(30)}
+              className="px-2 py-1 rounded-lg bg-[#E9EDF6] dark:bg-white/10 hover:bg-[#E4E9F5] cursor-pointer"
+            >
+              +30 daq
+            </button>
+            <button
+              type="button"
+              onClick={() => applySchedulePreset(60)}
+              className="px-2 py-1 rounded-lg bg-[#E9EDF6] dark:bg-white/10 hover:bg-[#E4E9F5] cursor-pointer"
+            >
+              +1 soat
+            </button>
+            <button
+              type="button"
+              onClick={() => applySchedulePreset(60 * 12)}
+              className="px-2 py-1 rounded-lg bg-[#E9EDF6] dark:bg-white/10 hover:bg-[#E4E9F5] cursor-pointer"
+            >
+              +12 soat
+            </button>
+          </div>
           <div className="flex items-center gap-2">
             <input
               type="datetime-local"
@@ -1173,9 +1887,9 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
 
       {/* Reply / Edit Banner */}
       {(replyTo || editingMsg) && (
-        <div className="relative z-10 mx-4 md:mx-6 mb-2 px-4 py-2 rounded-xl uz-glass flex items-center justify-between gap-3 text-xs">
+        <div className="relative z-10 mx-4 md:mx-8 mb-2 px-4 py-2 rounded-xl uz-glass flex items-center justify-between gap-3 text-xs">
           <div className="min-w-0">
-            <span className="font-semibold text-[#5578FF] dark:text-indigo-300">
+            <span className="font-semibold text-[#5578FF] dark:text-sky-400">
               {editingMsg
                 ? 'Xabarni tahrirlash'
                 : `${replyTo?.senderName || 'Foydalanuvchi'} ga javob`}
@@ -1200,8 +1914,86 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
         </div>
       )}
 
+      {/* Telegram-style Emoji + Uzbek Stickers Drawer */}
+      {pickerTab && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="relative z-30 mx-4 md:mx-8 mb-2 rounded-2xl uz-glass p-3 space-y-3 max-w-md"
+        >
+          <div className="flex items-center justify-between border-b border-[#DCE2EF] dark:border-white/10 pb-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setPickerTab('emoji')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                  pickerTab === 'emoji'
+                    ? 'neon-gradient text-white'
+                    : 'text-[#737D94] hover:text-[#20263A] dark:hover:text-white'
+                }`}
+              >
+                <Smile className="w-3.5 h-3.5" />
+                <span>Emoji</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPickerTab('sticker')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                  pickerTab === 'sticker'
+                    ? 'neon-gradient text-white'
+                    : 'text-[#737D94] hover:text-[#20263A] dark:hover:text-white'
+                }`}
+              >
+                <Sticker className="w-3.5 h-3.5" />
+                <span>Stikerlar</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPickerTab(null)}
+              className="p-1 text-[#737D94] hover:text-[#20263A] dark:hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {pickerTab === 'emoji' ? (
+            <div className="grid grid-cols-8 gap-1.5">
+              {PICKER_EMOJIS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => setText((prev) => prev + em)}
+                  className="h-9 rounded-lg hover:bg-[#E4E9F5] dark:hover:bg-white/10 text-xl flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-60 overflow-y-auto pr-1">
+              {UZ_STICKERS.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => handleSendSticker(st)}
+                  className="p-2.5 rounded-2xl text-white flex flex-col items-center justify-center gap-1 hover:scale-105 transition-transform cursor-pointer shadow-sm"
+                  style={{
+                    background: `linear-gradient(135deg, ${st.bgFrom}, ${st.bgTo})`,
+                  }}
+                >
+                  <span className="text-2xl leading-none">{st.emoji}</span>
+                  <span className="text-[10px] font-semibold leading-tight text-center">
+                    {st.label}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Composer */}
-      <footer className="relative z-20 p-3 md:px-6 md:pb-5 pt-2">
+      <footer className="relative z-20 p-3 md:px-8 md:pb-4 pt-1.5">
         {!canPost ? (
           <div className="py-3 px-4 rounded-2xl bg-[#E9EDF6]/90 dark:bg-[#131331] backdrop-blur-md border border-[#DCE2EF] dark:border-white/[0.07] text-center text-xs text-[#737D94] dark:text-slate-400">
             {t.channelReadOnly}
@@ -1209,31 +2001,82 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
         ) : (
           <form
             onSubmit={handleSubmit}
-            className="relative flex items-center gap-1.5 p-2 rounded-2xl bg-[#F5F6FA]/95 dark:bg-[#131331] backdrop-blur-md border border-[#DCE2EF] dark:border-white/[0.08] shadow-[0_12px_32px_-12px_rgba(32,38,58,0.14)] dark:shadow-black/30"
+            className="relative flex items-end gap-1.5 p-1.5 sm:p-2 rounded-2xl bg-[#F5F6FA]/95 dark:bg-[#131331] backdrop-blur-md border border-[#DCE2EF] dark:border-white/[0.08] shadow-[0_12px_32px_-12px_rgba(32,38,58,0.14)] dark:shadow-black/30"
           >
-            <div className="relative">
+            {/* Emoji / Sticker Button */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setAttachMenuOpen(false);
+                setPickerTab((prev) => (prev ? null : 'emoji'));
+              }}
+              title="Emoji va Stikerlar"
+              className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
+                pickerTab
+                  ? 'bg-[#5578FF]/15 text-[#5578FF]'
+                  : 'text-[#737D94] dark:text-slate-400 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A]'
+              }`}
+            >
+              <Smile className="w-5 h-5" />
+            </button>
+
+            {/* Attachment Popover Button */}
+            <div className="relative" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
-                onClick={() => setShowEmojiPicker((s) => !s)}
-                className="p-2 rounded-xl text-[#737D94] dark:text-slate-400 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] transition-colors cursor-pointer"
+                onClick={() => {
+                  setPickerTab(null);
+                  setAttachMenuOpen((s) => !s);
+                }}
+                disabled={uploading || recording}
+                title="Biriktirish (Rasm, Fayl, Soʻrovnoma, Kontakt)"
+                className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
+                  attachMenuOpen
+                    ? 'bg-[#5578FF]/15 text-[#5578FF]'
+                    : 'text-[#737D94] dark:text-slate-400 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A]'
+                }`}
               >
-                <Smile className="w-5 h-5" />
+                <Paperclip className="w-5 h-5" />
               </button>
-              {showEmojiPicker && (
-                <div className="absolute bottom-14 left-0 p-2 rounded-xl uz-glass flex items-center gap-2 z-20">
-                  {QUICK_EMOJIS.map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => {
-                        setText((prev) => prev + em);
-                        setShowEmojiPicker(false);
-                      }}
-                      className="text-lg hover:scale-125 transition-transform cursor-pointer"
-                    >
-                      {em}
-                    </button>
-                  ))}
+
+              {attachMenuOpen && (
+                <div className="absolute bottom-12 left-0 z-30 w-56 rounded-2xl uz-glass p-1.5 space-y-1 text-xs text-[#20263A] dark:text-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <ImageIcon className="w-4 h-4 text-sky-500" />
+                    <span>Rasm yoki video</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4 text-[#5578FF]" />
+                    <span>Fayl / Hujjat</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachMenuOpen(false);
+                      onOpenPollCreator();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <BarChart2 className="w-4 h-4 text-amber-500" />
+                    <span>Soʻrovnoma yaratish</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openContactShare}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[#E4E9F5] dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <UserIcon className="w-4 h-4 text-emerald-500" />
+                    <span>Kontakt ulashish</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -1244,23 +2087,39 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
                 value={topicInput}
                 onChange={(e) => setTopicInput(e.target.value)}
                 placeholder="#mavzu"
-                className="hidden sm:block w-20 px-2.5 py-1.5 rounded-xl bg-white dark:bg-white/[0.05] border border-[#DCE2EF] dark:border-transparent text-xs text-[#20263A] dark:text-slate-200 focus:outline-none"
+                className="hidden sm:block w-20 px-2.5 py-2 rounded-xl bg-white dark:bg-white/[0.05] border border-[#DCE2EF] dark:border-transparent text-xs text-[#20263A] dark:text-slate-200 focus:outline-none"
               />
             )}
 
             {recording ? (
-              <div className="flex-1 flex items-center justify-between px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 text-sm">
+              <div className="flex-1 flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 text-rose-500 text-sm">
                 <span className="font-medium flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
                   Ovoz yozilmoqda...
                 </span>
-                <span className="font-mono-num">{recordSeconds}s</span>
+                <div className="flex items-center gap-3">
+                  <span className="font-mono-num">{recordSeconds}s</span>
+                  <button
+                    type="button"
+                    onClick={() => stopVoiceRecord(true)}
+                    className="text-xs font-semibold hover:underline cursor-pointer"
+                  >
+                    Bekor qilish
+                  </button>
+                </div>
               </div>
             ) : (
-              <input
-                type="text"
+              <textarea
+                ref={textareaRef}
+                rows={1}
                 value={text}
                 onChange={(e) => handleTextChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSubmit();
+                  }
+                }}
                 onBlur={() => {
                   if (!editingMsg) onSaveDraft(text);
                 }}
@@ -1268,11 +2127,11 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
                   uploading
                     ? 'Fayl yuklanmoqda...'
                     : chat.isEncrypted
-                      ? 'E2EE shifrlangan xabar yozing...'
+                      ? 'E2EE shifrlangan xabar...'
                       : t.typeMessage
                 }
                 disabled={uploading}
-                className="flex-1 bg-white dark:bg-transparent px-3.5 py-2 rounded-xl border border-[#DCE2EF]/80 dark:border-transparent text-sm text-[#20263A] dark:text-white placeholder:text-[#737D94] focus:outline-none focus:ring-2 focus:ring-[#5578FF]/30 dark:focus:ring-0"
+                className="flex-1 resize-none max-h-32 bg-white dark:bg-transparent px-3.5 py-2 rounded-xl border border-[#DCE2EF]/80 dark:border-transparent text-sm text-[#20263A] dark:text-white placeholder:text-[#737D94] focus:outline-none focus:ring-2 focus:ring-[#5578FF]/30 dark:focus:ring-0"
               />
             )}
 
@@ -1294,7 +2153,7 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
               type="button"
               onClick={() => setSilentMode((s) => !s)}
               title={t.silentSend}
-              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+              className={`hidden sm:inline-flex p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
                 silentMode
                   ? 'bg-[#5578FF]/15 text-[#5578FF]'
                   : 'text-[#737D94] dark:text-slate-400 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A]'
@@ -1306,7 +2165,7 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
               type="button"
               onClick={() => setScheduleOpen((s) => !s)}
               title={t.scheduleSend}
-              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+              className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
                 scheduleOpen
                   ? 'bg-[#5578FF]/15 text-[#5578FF]'
                   : 'text-[#737D94] dark:text-slate-400 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A]'
@@ -1314,47 +2173,21 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
             >
               <Clock className="w-4 h-4" />
             </button>
-            <button
-              type="button"
-              onClick={openContactShare}
-              title="Kontakt ulashish"
-              className="hidden sm:inline-flex p-2 rounded-xl text-[#737D94] dark:text-slate-400 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] transition-colors cursor-pointer"
-            >
-              <UserIcon className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploading || recording}
-              title="Fayl biriktirish"
-              className="p-2 rounded-xl text-[#737D94] dark:text-slate-400 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] transition-colors cursor-pointer"
-            >
-              <Paperclip className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => imageInputRef.current?.click()}
-              disabled={uploading || recording}
-              title="Rasm yoki video"
-              className="p-2 rounded-xl text-[#737D94] dark:text-slate-400 hover:bg-[#E4E9F5] dark:hover:bg-white/10 hover:text-[#20263A] transition-colors cursor-pointer"
-            >
-              <ImageIcon className="w-4 h-4" />
-            </button>
 
             {text.trim() ? (
               <button
                 type="submit"
                 disabled={uploading}
-                className="p-3 rounded-xl neon-gradient text-white hover:brightness-105 transition-all cursor-pointer"
+                className="p-2.5 rounded-xl neon-gradient text-white hover:brightness-105 transition-all cursor-pointer shrink-0"
               >
                 <Send className="w-4 h-4" />
               </button>
             ) : recording ? (
               <button
                 type="button"
-                onClick={stopVoiceRecord}
+                onClick={() => stopVoiceRecord(false)}
                 title={t.stopRecord}
-                className="p-3 rounded-xl bg-rose-600 text-white shadow-md hover:bg-rose-700 transition-colors cursor-pointer"
+                className="p-2.5 rounded-xl bg-rose-600 text-white shadow-md hover:bg-rose-700 transition-colors cursor-pointer shrink-0"
               >
                 <Square className="w-4 h-4" />
               </button>
@@ -1363,7 +2196,7 @@ export const ChatThreadPanel: React.FC<ChatThreadPanelProps> = ({
                 type="button"
                 onClick={startVoiceRecord}
                 title={t.voiceRecord}
-                className="p-3 rounded-xl neon-gradient text-white hover:brightness-105 transition-all cursor-pointer"
+                className="p-2.5 rounded-xl neon-gradient text-white hover:brightness-105 transition-all cursor-pointer shrink-0"
               >
                 <Mic className="w-4 h-4" />
               </button>
