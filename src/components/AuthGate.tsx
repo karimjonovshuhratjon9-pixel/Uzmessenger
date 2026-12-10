@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import { signInWithRedirect } from 'firebase/auth';
 import {
   ArrowLeft,
   ArrowRight,
@@ -98,9 +98,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setError(null);
     setInfoMsg(null);
     try {
-      await signInWithPopup(auth, googleAuthProvider);
+      // Redirect is more reliable than popups in hosted/embedded browser previews
+      // and avoids popup-closed-by-user failures caused by popup restrictions.
+      await signInWithRedirect(auth, googleAuthProvider);
     } catch (err: any) {
-      setError(err?.message || 'Google orqali kirishda xatolik yuz berdi');
+      const code = typeof err?.code === 'string' ? err.code : '';
+      const message = code === 'auth/unauthorized-domain'
+        ? 'Bu domen Firebase’da ruxsat etilmagan. Authentication → Settings → Authorized domains bo‘limini tekshiring.'
+        : code === 'auth/operation-not-supported-in-this-environment'
+          ? 'Bu brauzer muhiti Google orqali kirishni qo‘llab-quvvatlamaydi. Saytni yangi brauzer oynasida ochib ko‘ring.'
+          : err?.message || 'Google orqali kirishda xatolik yuz berdi';
+      setError(message);
       setGoogleLoading(false);
     }
   };

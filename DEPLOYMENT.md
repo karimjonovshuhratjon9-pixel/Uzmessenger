@@ -38,3 +38,15 @@ curl -fsS http://127.0.0.1/api/health
 - Run `npm test` (Vitest security, RBAC, MFA/TOTP, Control API isolation & Avatar validation suites).
 - Run `npm run lint` (`tsc --noEmit`).
 - Run `npm run build` and `npm run build:control` to verify both isolated frontends compile cleanly.
+
+## 6. Firebase Google Sign-In (Web)
+The main app uses Firebase Authentication with Google sign-in via redirect (rather than popup), which is more reliable in hosted/embedded previews.
+
+Before deploying, verify all of the following:
+1. Firebase Console → Authentication → Sign-in method → Google is enabled.
+2. Firebase Console → Authentication → Settings → Authorized domains contains the exact production app hostname (for example, `app.uzmessenger.uz`; do not include `https://` or a path).
+3. Google Cloud Console → APIs & Services → Credentials → the OAuth 2.0 Web client used by Firebase has this **Authorized redirect URI**: `https://<firebase-auth-domain>/__/auth/handler` (for this project: `https://giga-module-0mn89.firebaseapp.com/__/auth/handler`).
+4. Keep the Firebase web config in `firebase-applet-config.json`; it is public client configuration. Never commit service-account private keys, OAuth client secrets, database passwords, or other server secrets.
+5. After deployment, test Google sign-in in a normal browser tab (not only inside an editor preview/iframe).
+
+The Firebase auth-state listener in `src/App.tsx` completes the application session bootstrap after the redirect returns. The server still requires its own environment variables and PostgreSQL schema; a successful frontend build alone does not provision those services.
